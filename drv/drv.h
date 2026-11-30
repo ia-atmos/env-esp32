@@ -373,7 +373,17 @@ typedef struct {
     int64_t internal_free;
     int64_t internal_min_free;
     int64_t internal_largest_free;
-    int64_t stack_free;
+    int64_t stack_free;         // the least free ever (high-water mark)
+    // RAM: the stack of the task of the program (in the heap, at boot),
+    // and the static data (.data + .bss)
+    int64_t stack_total;
+    int64_t stack_used;         // now (the stack pointer at this call)
+    int64_t stack_peak;         // the most used ever (total - stack_free)
+    int64_t static_ram;
+    // flash: the image of the application, its partition, the chip
+    int64_t flash_app;
+    int64_t flash_partition;
+    int64_t flash_chip;
 } drv_meminfo_t;
 
 void drv_meminfo (drv_meminfo_t* m);

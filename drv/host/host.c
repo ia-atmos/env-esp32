@@ -1727,6 +1727,13 @@ void drv_meminfo (drv_meminfo_t* m) {
     m->internal_min_free     = 270 * 1024;
     m->internal_largest_free = 110 * 1024;
     m->stack_free            = 4096;
+    m->stack_total           = 16 * 1024;
+    m->stack_used            = 2 * 1024;
+    m->stack_peak            = m->stack_total - m->stack_free;
+    m->static_ram            = 18 * 1024;
+    m->flash_app             = 357 * 1024;
+    m->flash_partition       = 4032 * 1024;
+    m->flash_chip            = 4096 * 1024;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

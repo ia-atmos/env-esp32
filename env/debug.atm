@@ -21,6 +21,13 @@ func debug.meminfo () {
         internal_min_free     = `:number esp_mem.internal_min_free`,
         internal_largest_free = `:number esp_mem.internal_largest_free`,
         stack_free            = `:number esp_mem.stack_free`,
+        stack_total           = `:number esp_mem.stack_total`,
+        stack_used            = `:number esp_mem.stack_used`,
+        stack_peak            = `:number esp_mem.stack_peak`,
+        static_ram            = `:number esp_mem.static_ram`,
+        flash_app             = `:number esp_mem.flash_app`,
+        flash_partition       = `:number esp_mem.flash_partition`,
+        flash_chip            = `:number esp_mem.flash_chip`,
     ]
 }
 
@@ -44,15 +51,30 @@ task debug.Fps () {
     }
 }
 
+func debug.pct (n, d) {
+    if d == 0 { 0 } else { (n / d) * 100 }
+}
+
+;; Every second: the RAM (the static data plus the heap, which holds the
+;; stack of the program), the heap and the stack, used of total, with the
+;; most ever used, and the flash (the image of the application, of its
+;; partition, and the size of the chip). Sizes in KB.
 task debug.Mem () {
     loop on 1s {
         val m = debug.meminfo()
+        val heap_used = m.heap_total - m.heap_free
+        val ram_used  = m.static_ram + heap_used
+        val ram_total = m.static_ram + m.heap_total
         print(string.format(
-            "[MEM] Free Heap: %.1f%% (%d KB) | Min Free: %.1f%% | Stack Free: %d B",
-            (m.heap_free / m.heap_total) * 100,
-            m.heap_free // 1024,
-            (m.internal_min_free / m.internal_total) * 100,
-            m.stack_free
+            "[MEM] RAM %.1f/%.1f KB (%.1f%%, static %.1f) | Heap %.1f/%.1f KB, peak %.1f | Stack %.1f/%.1f KB, peak %.1f | Flash %.1f/%.1f KB (%.1f%%), chip %d KB",
+            ram_used / 1024, ram_total / 1024, debug.pct(ram_used, ram_total),
+            m.static_ram / 1024,
+            heap_used / 1024, m.heap_total / 1024,
+            (m.heap_total - m.heap_min_free) / 1024,
+            m.stack_used / 1024, m.stack_total / 1024, m.stack_peak / 1024,
+            m.flash_app / 1024, m.flash_partition / 1024,
+            debug.pct(m.flash_app, m.flash_partition),
+            m.flash_chip // 1024
         ))
     }
 }

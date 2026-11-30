@@ -46,6 +46,7 @@ idf_component_register(
     REQUIRES
         esp_timer esp_rom esp_driver_gpio esp_driver_ledc esp_driver_rmt
         esp_adc nvs_flash esp_wifi esp_event esp_netif
+        app_update bootloader_support spi_flash esp_partition
 )
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
