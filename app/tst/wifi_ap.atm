@@ -18,7 +18,7 @@ wifi.start_ap(AP_SSID, AP_PASS, [channel=6, max_conn=4])
 val info = wifi.info()
 print("SoftAP started:", info.ap_ssid, "IP:", info.ap_ip,
       "ch:", wifi.get_channel(), "MAC:", info.ap_mac)
-spawn debug.Mem()
+spawn debug.Mem(1s)
 
 par {
     loop {

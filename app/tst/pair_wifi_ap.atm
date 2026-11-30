@@ -9,6 +9,9 @@
 
 include "../../env/wifi.atm"
 include "../../env/espnow.atm"
+include "../../env/debug.atm"
+
+spawn debug.Mem(1s)
 
 wifi.start_ap("atmos-pair", "atmos1234", [channel=6, max_conn=1])
 espnow.init()                   ;; after Wi-Fi: keeps its channel

@@ -10,7 +10,7 @@ include "../../env/wifi.atm"
 include "../../env/debug.atm"
 
 print("Wi-Fi Scan test | MAC:", wifi.get_mac())
-spawn debug.Mem()
+spawn debug.Mem(1s)
 
 loop {
     print("--- starting scan ---")

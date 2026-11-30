@@ -551,24 +551,31 @@ builds on the board.
   * `flash_app` (the image), `flash_partition`, `flash_chip`.
 
 ### `debug.Mem`
-A task that prints, every second, the RAM, the heap, the stack and the
-flash, used of total, with peaks, in KB:
+* **Syntax:** `debug.Mem([period])`: `period` is a duration or an event,
+  as `loop on` takes (default `1s`).
+
+A task that prints, at each `period`, the RAM, the heap, the stack and
+the flash, used of total, with peaks, in KB:
 
 ```
 [MEM] RAM 58.0/338.0 KB (17.2%, static 18.0) | Heap 40.0/320.0 KB, peak 50.0 | Stack 2.0/16.0 KB, peak 12.0 | Flash 357.0/4032.0 KB (8.9%), chip 4096 KB
 ```
 
 ### `debug.Fps`
-A task that prints, every second, the steps of the clock in that second
-(`FPS: n`). With the build option `ESP32_FPS`, the clock never blocks and
-each step emits **[`:debug.fps`](#debugfps-1)**, which it counts;
-otherwise it counts the steps that move the time, which are few when
-nothing happens.
+* **Syntax:** `debug.Fps([period])`: `period` is a duration or an event,
+  as `watching` takes (default `1s`).
+
+A task that prints, at each `period`, the steps of the clock in that
+period (`FPS: n`). With the build option `ESP32_FPS`, the clock never
+blocks and each step emits **[`:debug.fps`](#debugfps-1)**, which it
+counts; otherwise it counts the steps that move the time, which are few
+when nothing happens.
 
 ```atmos
 include "../env/debug.atm"
-spawn debug.Mem()
-spawn debug.Fps()
+spawn debug.Mem(5s)         ;; every 5 seconds
+spawn debug.Fps()           ;; every second
+spawn debug.Mem(:button)    ;; at each :button
 ```
 
 ---

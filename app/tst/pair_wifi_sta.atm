@@ -11,6 +11,9 @@
 
 include "../../env/wifi.atm"
 include "../../env/espnow.atm"
+include "../../env/debug.atm"
+
+spawn debug.Mem(1s)
 
 wifi.connect("atmos-pair", "atmos1234", [power_save="none"])  ;; no power saving: ESP-NOW receives all
 espnow.init()

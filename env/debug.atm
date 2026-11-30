@@ -31,12 +31,14 @@ func debug.meminfo () {
     ]
 }
 
-;; Steps of the clock per second: with ESP32_FPS, the clock never blocks
-;; and each step emits :debug.fps; otherwise, the steps that move the time.
-task debug.Fps () {
+;; Steps of the clock in each period `e` (an event or a duration, 1s by
+;; default): with ESP32_FPS, the clock never blocks and each step emits
+;; :debug.fps; otherwise, the steps that move the time.
+task debug.Fps (e) {
+    val every = if e == nil => 1s => e
     loop {
         var n = 0
-        watching 1s {
+        watching every {
             if esp32.fps {
                 loop on :debug.fps {
                     set n = n + 1
@@ -51,15 +53,17 @@ task debug.Fps () {
     }
 }
 
-;; Every second: the RAM (the static data plus the heap, which holds the
-;; stack of the program), the heap and the stack, used of total, with the
-;; most ever used, and the flash (the image of the application, of its
-;; partition, and the size of the chip). Sizes in KB.
-task debug.Mem () {
+;; At each `e` (an event or a duration, 1s by default): the RAM (the
+;; static data plus the heap, which holds the stack of the program), the
+;; heap and the stack, used of total, with the most ever used, and the
+;; flash (the image of the application, of its partition, and the size of
+;; the chip). Sizes in KB.
+task debug.Mem (e) {
     val pct = func (n, d) {
         if d == 0 { 0 } else { (n / d) * 100 }
     }
-    loop on 1s {
+    val every = if e == nil => 1s => e
+    loop on every {
         val m = debug.meminfo()
         val heap_used = m.heap_total - m.heap_free
         val ram_used  = m.static_ram + heap_used

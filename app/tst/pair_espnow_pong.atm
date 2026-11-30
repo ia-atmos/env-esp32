@@ -5,6 +5,9 @@
 ;;   idf.py -p /dev/ttyUSB1 flash monitor
 
 include "../../env/espnow.atm"
+include "../../env/debug.atm"
+
+spawn debug.Mem(1s)
 
 espnow.init()
 print("pong | MAC:", espnow.get_mac(), "| channel:", espnow.get_channel())

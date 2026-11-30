@@ -14,7 +14,7 @@ val SSID = "YOUR_SSID"
 val PASS = "YOUR_PASSWORD"
 
 print("Wi-Fi STA test | MAC:", wifi.get_mac())
-spawn debug.Mem()
+spawn debug.Mem(1s)
 
 loop {
     print("Connecting to", SSID, "...")
