@@ -67,8 +67,8 @@ local clock, gpio, espnow, ir = esp32.clock, esp32.gpio, esp32.espnow, esp32.ir
   * [`sleep.reset_reason`](#sleepreset_reason)
   * [`sleep.rtc_*`](#sleeprtc_)
 * **[8. Atmos Hardware Events](#8-atmos-hardware-events)**
-  * [`gpio` Event](#gpio-event)
-  * [`gpio.pwm_fade` Event](#gpiopwm_fade-event)
+  * [`gpio.change` Event](#gpiochange-event)
+  * [`gpio.pwm_fade_end` Event](#gpiopwm_fade_end-event)
   * [`espnow.recv` Event](#espnowrecv-event)
   * [`espnow.send` Event](#espnowsend-event)
   * [`espnow.stop` Event](#espnowstop-event-c-environment) (C environment)
@@ -141,22 +141,22 @@ Sets the digital state of an output pin.
   ```
 
 ### `gpio.watch`
-Enables hardware interrupts on a pin. Edge transitions are queued and emitted as **[`gpio` events](#gpio-event)**.
+Enables hardware interrupts on a pin. Edge transitions are queued and emitted as **[`:gpio.change` events](#gpiochange-event)**.
 * **Syntax:** `gpio.watch(pin, edge)`
 * **Arguments:**
   * `edge`: `string` (`"rising"`, `"falling"`, or `"both"`/`"change"`).
-* **Cross Reference:** Configures the hardware to trigger **[`gpio` events](#gpio-event)**.
+* **Cross Reference:** Configures the hardware to trigger **[`:gpio.change` events](#gpiochange-event)**.
 * **Example:**
-  ```lua
-  gpio.mode(4, "input_pullup")
+  ```atmos
+  gpio.setup(4, "input_pullup")
   gpio.watch(4, "falling")
 
-  spawn(task(function()
-      while true do
-          local ev = await({ tag = "gpio", pin = 4, edge = "falling" })
-          print("Button pressed at: " .. ev.time)
-      end
-  end))
+  spawn {
+      loop {
+          val ev = await :gpio.change [pin=4, edge="falling"]
+          print("Button pressed at:", ev.time)
+      }
+  }
   ```
 
 ### `gpio.unwatch`
@@ -240,21 +240,21 @@ Sets the static duty cycle on a configured PWM channel.
   * `duty`: `integer` (Value from `0` to $2^{\text{resolution}} - 1$).
 
 ### `gpio.fade_pwm`
-Triggers a non-blocking hardware duty cycle fade over a duration of time. Once completed, a **[`gpio.pwm_fade` event](#gpiopwm_fade-event)** is emitted.
+Triggers a non-blocking hardware duty cycle fade over a duration of time. When it ends, a **[`:gpio.pwm_fade_end` event](#gpiopwm_fade_end-event)** is emitted.
 * **Syntax:** `gpio.fade_pwm(channel, target_duty, duration_ms)`
-* **Cross Reference:** Triggers a **[`gpio.pwm_fade` event](#gpiopwm_fade-event)** upon completion.
+* **Cross Reference:** Triggers a **[`:gpio.pwm_fade_end` event](#gpiopwm_fade_end-event)** when the fade ends.
 * **Example:**
-  ```lua
-  -- Fade LED on Channel 0 to 100% (8191) over 1000ms, then fade back to 0% over 500ms
-  spawn(task(function()
-      while true do
+  ```atmos
+  ;; Fade LED on Channel 0 to 100% (8191) over 1000ms, then fade back to 0% over 500ms
+  spawn {
+      loop {
           gpio.fade_pwm(0, 8191, 1000)
-          await({ tag = "gpio.pwm_fade", channel = 0 })
+          await :gpio.pwm_fade_end [channel=0]
 
           gpio.fade_pwm(0, 0, 500)
-          await({ tag = "gpio.pwm_fade", channel = 0 })
-      end
-  end))
+          await :gpio.pwm_fade_end [channel=0]
+      }
+  }
   ```
 
 ---
@@ -642,36 +642,28 @@ Checksummed key-value storage in `RTC_DATA_ATTR` slow SRAM (up to 32 keys, key l
 
 Secondary environments process physical interrupts and emit them as Atmos events. You can capture them in tasks using the `await()` pattern.
 
-### `gpio` Event
+Both GPIO events are subtags of `:gpio`: `await :gpio` awakes on either.
+
+### `gpio.change` Event
 * **Created/Configured by:** [`gpio.watch`](#gpiowatch)
-* **Structure:**
-  ```lua
-  {
-      tag = "gpio",
-      pin = integer,       -- GPIO pin number
-      value = integer,     -- Pin state: 0 (LOW) or 1 (HIGH)
-      edge = string,       -- "rising" or "falling"
-      time = integer       -- Microseconds since boot of transition
-  }
-  ```
+* **Structure:** `:gpio.change [pin, value, edge, time]`
+  * `pin`: `integer` (GPIO pin number).
+  * `value`: `integer` (pin state: `0` LOW or `1` HIGH).
+  * `edge`: `string` (`"rising"` or `"falling"`).
+  * `time`: `integer` (time since boot of the transition, in the unit of the build: µs, or ms with `ATMOS_CLOCK=ms`).
 * **Atmos Syntax:**
   ```atmos
-  await :gpio [pin=4, edge="falling"]
+  await :gpio.change [pin=4, edge="falling"]
   ```
 
-### `gpio.pwm_fade` Event
+### `gpio.pwm_fade_end` Event
 * **Created/Triggered by:** [`gpio.fade_pwm`](#gpiofade_pwm)
-* **Structure:**
-  ```lua
-  {
-      tag = "gpio.pwm_fade",
-      channel = integer,   -- PWM channel number (0 to 7)
-      time = integer       -- Microseconds since boot when fade completed
-  }
-  ```
+* **Structure:** `:gpio.pwm_fade_end [channel, time]`
+  * `channel`: `integer` (PWM channel number, `0` to `7`).
+  * `time`: `integer` (time since boot when the fade ended, in the unit of the build).
 * **Atmos Syntax:**
   ```atmos
-  await :"gpio.pwm_fade" [channel=0]
+  await :gpio.pwm_fade_end [channel=0]
   ```
 
 ### `espnow.recv` Event

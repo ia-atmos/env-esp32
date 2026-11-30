@@ -1,11 +1,10 @@
 ;; GPIO: digital pins, pin changes, ADC, and PWM with fades.
 ;;
 ;; Events:
-;;      :gpio [pin, value, edge, time]      a watched pin changed
-;;      :gpio.pwm_fade [channel, time]      a fade completed
+;;      :gpio.change [pin, value, edge, time]   a watched pin changed
+;;      :gpio.pwm_fade_end [channel, time]      a fade of gpio.fade_pwm ended
 ;;
-;; Note that `:gpio.pwm_fade` is a subtag of `:gpio`: `await :gpio`
-;; also awakes on a fade, and `await :gpio [pin=4]` does not.
+;; Both are subtags of `:gpio`, which awakes on either.
 
 include "esp32.atm"
 
@@ -180,7 +179,7 @@ func gpio.write_pwm (channel, duty) {
     `st = esp_pwm_write($channel, $duty);`
 }
 
-;; emits :gpio.pwm_fade [channel] when the fade completes
+;; emits :gpio.pwm_fade_end [channel] when the fade ends
 func gpio.fade_pwm (channel, duty, duration_ms) {
     `st = esp_pwm_fade($channel, $duty, $duration_ms);`
 }
@@ -190,14 +189,14 @@ set esp32.drain@(`:number DRV_SRC_GPIO`) = func () {
     val time = `:number esp_gpio_evt.time_us / A_CLOCK_US`
     if `:boolean esp_gpio_evt.kind == DRV_EVT_GPIO` {
         val v = `:number esp_gpio_evt.u.gpio.value`
-        emit(:gpio [
+        emit(:gpio.change [
             pin   = `:number esp_gpio_evt.u.gpio.pin`,
             value = v,
             edge  = if v == 1 => "rising" => "falling",
             time  = time,
         ])
     } else {
-        emit(:gpio.pwm_fade [
+        emit(:gpio.pwm_fade_end [
             channel = `:number esp_gpio_evt.u.fade.channel`,
             time    = time,
         ])

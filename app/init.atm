@@ -21,11 +21,11 @@ loop _, p in [19, 18, 4, 23] {
     gpio.write_pwm(0, 0)
 
     gpio.fade_pwm(0, 1023, 2000)
-    await :gpio.pwm_fade
+    await :gpio.pwm_fade_end
     await :ir [repeat=false]
 
     gpio.fade_pwm(0, 0, 2000)
-    await :gpio.pwm_fade
+    await :gpio.pwm_fade_end
     await :ir [repeat=false]
 
     gpio.detach_pwm(p)

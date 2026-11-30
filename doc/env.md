@@ -61,7 +61,7 @@ links the Wi-Fi stack, and its image is about 980 KB.
 | Module | Functions | Events |
 |---|---|---|
 | `clock` | `clock.now` (the time since boot, in the unit of the build: µs, or ms with `ATMOS_CLOCK=ms`) | the time |
-| `gpio` | `setup`/`mode`, `read`, `write`, `watch`, `unwatch`, `read_adc`, `setup_pwm`, `attach_pwm`, `detach_pwm`, `stop_pwm`, `write_pwm`, `fade_pwm` | `:gpio [pin,value,edge,time]`, `:gpio.pwm_fade [channel,time]` |
+| `gpio` | `setup`/`mode`, `read`, `write`, `watch`, `unwatch`, `read_adc`, `setup_pwm`, `attach_pwm`, `detach_pwm`, `stop_pwm`, `write_pwm`, `fade_pwm` | `:gpio.change [pin,value,edge,time]`, `:gpio.pwm_fade_end [channel,time]` |
 | `ir` | `start(pin [,options])`, `stop`, `stats` | `:ir [protocol,address,command,raw,bits,repeat,time]` |
 | `espnow` | `init`, `stop`, `add_peer`, `send`, `get_mac`, `get_channel`, `set_channel` | `:espnow.recv [mac,data,time]`, `:espnow.send [mac,status,time]`, `:espnow.stop [reason,time]` |
 | `wifi` | `connect(ssid [,password [,options]])`, `disconnect`, `stop`, `scan([options])`, `start_ap(ssid [,password [,options]])`, `stop_ap`, `status`, `info`, `get_mac`, `get_channel` | `:wifi.connected [ssid,bssid,channel,time]`, `:wifi.disconnected [ssid,bssid,reason,time]`, `:wifi.got_ip [ip,netmask,gateway,changed,time]`, `:wifi.lost_ip [time]`, `:wifi.scan [aps,status,time]`, `:wifi.ap.connected [mac,aid,time]`, `:wifi.ap.disconnected [mac,aid,reason,time]`, `:wifi.ap.sta_ip [mac,ip,time]` |
@@ -160,8 +160,9 @@ with sleep.
 
 - There is no `require`: the program includes the modules it uses, whose
   names are globals.
-- `:gpio.pwm_fade` is a subtag of `:gpio`: `await :gpio` also awakes on
-  a fade (a pattern with a field, as `:gpio [pin=4]`, does not).
+- A pin change is `:gpio.change` (was `"gpio"`), and the end of a fade
+  `:gpio.pwm_fade_end` (was `"gpio.pwm_fade"`); both are subtags of
+  `:gpio`, which awakes on either.
 - `:ir` gives `raw` as an integer, not as a hexadecimal string: integers
   have 64 bits.
 - `preferences` has one namespace open at a time, used through the
