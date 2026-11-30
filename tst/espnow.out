@@ -15,3 +15,5 @@ stop	stopped	300000
 [drv 2300ms] espnow.init
 catch	false	espnow.send : esp_now_send failed: ESP_ERR_ESPNOW_NOT_FOUND
 recv	BACK	3000000
+[drv 3000ms] espnow.stop quit
+[drv 3000ms] radio off

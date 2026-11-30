@@ -160,7 +160,7 @@ typedef struct {
     int64_t time_us;
     char mac[18];                   // "24:0a:c4:05:06:07"
     bool ok;                        // SEND: delivered (unicast) or sent
-    const char* reason;             // STOP: "stopped" or "sleep" (static)
+    const char* reason;             // STOP: "stopped", "sleep" or "quit" (static)
     int len;                        // RECV
     uint8_t data[DRV_ESPNOW_MAX_DATA];
 } drv_espnow_evt_t;

@@ -43,6 +43,15 @@ wait blocks on a semaphore that the interrupts give, so the CPU idles
 between events. A module with events (`gpio`, `ir`, `espnow`, `wifi`) registers
 in `esp32.drain` the function that emits the oldest event of its driver.
 
+When the program ends, also with an error, the `quit` of the environment
+stops each module that holds a resource, in the reverse order of
+inclusion: `espnow.stop` (with `reason="quit"`), `wifi.stop` (the radio
+turns off), `preferences.close` (which commits what is pending), and
+`ir.stop`. Since `quit` runs after the variables of the program are
+released, these stops are kept in C (`esp_quit_add` in
+`env/esp32.atm`), not in an Atmos table. `gpio` has no stop yet:
+watched pins and PWM channels stay as they were.
+
 For `app/init.atm` (`gpio`, `ir`, `debug`, no `espnow`), the image is
 357 KB with 18 KB of static RAM; a program that also includes `espnow`
 links the Wi-Fi stack, and its image is about 980 KB.

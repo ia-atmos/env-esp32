@@ -50,7 +50,13 @@ static AStatus esp_now_set_channel (AVal ch) {
 
 static char esp_now_buf[18];
 static int  esp_now_ch;
+
+static void esp_now_quit (void) {
+    (void) drv_espnow_stop("quit");
+}
 ```
+
+`esp_quit_add(esp_now_quit);`
 
 val espnow = []
 

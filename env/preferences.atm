@@ -89,7 +89,14 @@ static AStatus esp_prefs_remove (AVal key, AVal c) {
 }
 
 static int esp_prefs_found;
+
+// commits what is pending, as preferences.close
+static void esp_prefs_quit (void) {
+    (void) drv_prefs_close();
+}
 ```
+
+`esp_quit_add(esp_prefs_quit);`
 
 val preferences = []
 

@@ -1,0 +1,19 @@
+;; quit: when the program ends, the environment stops each module that
+;; it included, in the reverse order of inclusion, also after an error
+;; that no task catches: the preferences close (and commit), ESP-NOW and
+;; Wi-Fi stop (the radio turns off), the IR receiver stops.
+
+include "../env/ir.atm"
+include "../env/preferences.atm"
+include "../env/wifi.atm"
+include "../env/espnow.atm"
+
+ir.start(15)
+preferences.open("quit")
+preferences.put_int("n", 1, false)      ;; pending: the quit commits it
+wifi.connect("LabNet")
+espnow.init()
+
+await 10ms
+print("end")
+throw(:boom)

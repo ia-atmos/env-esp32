@@ -60,3 +60,4 @@ FPS:	0
 [MEM] RAM 58.0/338.0 KB (17.2%, static 18.0) | Heap 40.0/320.0 KB, peak 50.0 | Stack 2.0/16.0 KB, peak 12.0 | Flash 357.0/4032.0 KB (8.9%), chip 4096 KB
 FPS:	1
 [drv 20000ms] gpio.detach_pwm 23
+[drv 20000ms] ir.stop

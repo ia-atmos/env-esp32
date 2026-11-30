@@ -31,3 +31,5 @@ catch	false	wifi.connect : invalid BSSID format 'bad'
 catch	false	wifi.connect : invalid power_save 'bogus' (expected none, min, max)
 catch	false	wifi.start_ap : password must be 8 to 64 characters (or empty for open AP)
 catch	false	wifi.scan : invalid Wi-Fi channel (1-14)
+[drv 600ms] espnow.stop quit
+[drv 600ms] radio off

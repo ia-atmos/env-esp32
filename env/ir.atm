@@ -21,7 +21,13 @@ static AStatus esp_ir_start (AVal pin, AVal glitch, AVal idle) {
 }
 
 static drv_ir_stats_t esp_ir_st;
+
+static void esp_ir_quit (void) {
+    (void) drv_ir_stop();
+}
 ```
+
+`esp_quit_add(esp_ir_quit);`
 
 val ir = []
 

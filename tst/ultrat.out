@@ -64,3 +64,4 @@ start
 [drv 2000ms] gpio.write_pwm 2 1023
 [drv 2000ms] gpio.write_pwm 3 1023
 stop
+[drv 2100ms] ir.stop

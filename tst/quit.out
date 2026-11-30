@@ -1,0 +1,14 @@
+[drv 0ms] ir.start 15
+[drv 0ms] preferences.open quit
+[drv 0ms] preferences.put_int n 1
+[drv 0ms] wifi.connect LabNet
+[drv 0ms] espnow.init
+end
+==> ERROR:
+ v  tst/quit.atm:19 (throw)
+==> boom
+[drv 10ms] espnow.stop quit
+[drv 10ms] wifi.stop
+[drv 10ms] radio off
+[drv 10ms] preferences.close quit
+[drv 10ms] ir.stop

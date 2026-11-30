@@ -21,7 +21,9 @@
 ;; events registers in `esp32.drain` the function that emits the oldest
 ;; event of its driver. A module with a radio (`wifi`, `espnow`) registers
 ;; in `esp32.radios` the function that stops it, which `sleep` calls
-;; before sleeping (the radios do not survive a sleep).
+;; before sleeping (the radios do not survive a sleep). A module that
+;; holds a resource adds its stop with `esp_quit_add`, which the `quit`
+;; of the environment calls when the program ends.
 
 ```:prelude
 #include "drv.h"
@@ -65,6 +67,20 @@ static AStatus esp_opt (const char* fn, int i, AVal v, int64_t* out) {
     }
     return esp_int(fn, i, v, out);
 }
+
+// The stops of the modules, which `quit` calls in the reverse order of
+// their inclusion. They are in C because `quit` runs after the variables
+// of the program are released, and sees no Atmos value. A module adds
+// its stop at its top level, as `esp_quit_add(esp_ir_quit)`.
+#define ESP_QUIT_MAX 8
+static void (*esp_quits[ESP_QUIT_MAX]) (void);
+static int esp_quits_n = 0;
+static void esp_quit_add (void (*f) (void)) {
+    if (esp_quits_n < ESP_QUIT_MAX) {
+        esp_quits[esp_quits_n++] = f;
+    }
+}
+
 // the time in the unit of the program (A_CLOCK_US microseconds each),
 // with the rest kept for the next step
 static int64_t esp_clk_rest = 0;
@@ -109,5 +125,10 @@ atmos.env([
             }
             false
         }
+    },
+    ;; stops each module that the program included (esp_quit_add), also
+    ;; after an error; the errors of the drivers are ignored
+    quit = func () {
+        `for (int i=esp_quits_n-1; i>=0; i--) esp_quits[i]();`
     },
 ])
