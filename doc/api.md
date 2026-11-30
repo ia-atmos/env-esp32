@@ -33,7 +33,7 @@ Conventions of every module:
 * Every event is a subtag of its module, as `:gpio.change` of `:gpio`.
 * When the program ends, also with an error, the environment stops each
   included module that holds a resource: `espnow.stop`, `wifi.stop`,
-  `preferences.close` and `ir.stop`.
+  `ble.stop`, `preferences.close` and `ir.stop`.
 
 ---
 
@@ -62,12 +62,17 @@ Conventions of every module:
   * [`sleep.deep`](#sleepdeep), [`sleep.light`](#sleeplight)
   * [`sleep.cause` / `sleep.causes`](#sleepcause--sleepcauses), [`sleep.wakeup_pins`](#sleepwakeup_pins), [`sleep.reset_reason`](#sleepreset_reason)
   * [`sleep.rtc_*`](#sleeprtc_)
-* **[8. debug](#8-debug)**: [`debug.meminfo`](#debugmeminfo), [`debug.Mem`](#debugmem), [`debug.Fps`](#debugfps)
-* **[9. Events](#9-events)**
+* **[8. ble](#8-ble)**
+  * [`ble.start`](#blestart), [`ble.stop`](#blestop)
+  * [`ble.advertise`](#bleadvertise), [`ble.stop_advertise`](#blestop_advertise)
+  * [`ble.set` / `ble.get`](#bleset--bleget), [`ble.disconnect`](#bledisconnect), [`ble.get_mac`](#bleget_mac)
+  * [`ble.scan`](#blescan), [`ble.stop_scan`](#blestop_scan), [`ble.stats`](#blestats)
+* **[9. debug](#9-debug)**: [`debug.meminfo`](#debugmeminfo), [`debug.Mem`](#debugmem), [`debug.Fps`](#debugfps)
+* **[10. Events](#10-events)**
   * [`:gpio.change`](#gpiochange), [`:gpio.pwm_fade_end`](#gpiopwm_fade_end)
   * [`:ir`](#ir)
   * [`:espnow.recv`](#espnowrecv), [`:espnow.send`](#espnowsend-1), [`:espnow.stop`](#espnowstop-1)
-  * [`:wifi.*`](#wifi), [`:sleep.*`](#sleep), [`:debug.fps`](#debugfps-1)
+  * [`:wifi.*`](#wifi), [`:ble.*`](#ble), [`:sleep.*`](#sleep), [`:debug.fps`](#debugfps-1)
 
 ---
 
@@ -536,7 +541,119 @@ A `get_*` of an absent key gives its `default` (or `nil`).
 
 ---
 
-## 8. `debug`
+## 8. `ble`
+
+`include "../env/ble.atm"`: BLE (NimBLE), with the board as a peripheral
+(a GATT server that a phone or another device connects to), advertising,
+and scanning. The board as a central (connecting to a peripheral) is not
+done yet. Including it links the BLE stack; a program that does not
+include it gets the memory of the Bluetooth controller back at boot.
+
+BLE has its own controller: `ble.stop` does not touch Wi-Fi or ESP-NOW,
+nor do they touch BLE, but they share the antenna, and ESP-NOW loses
+more messages while BLE is busy. The board is a Bluetooth 4.2 device: an
+advertisement holds 31 bytes, and a scan response 31 more.
+
+UUIDs are strings: 16-bit (`"180f"`), 32-bit (`"0000180f"`), or 128-bit
+(`"6e400001-b5a3-f393-e0a9-e50e24dcca9e"`). A characteristic is named by
+its UUID, as it was declared. Values are strings (bytes), up to 244.
+
+### `ble.start`
+Starts BLE, with a GATT server declared once: to change it, `ble.stop`
+and start again.
+* **Syntax:** `ble.start([config])`
+* **Arguments:**
+  * `config.name`: `string`, the name of the device, up to 29 characters (default `"atmos"`).
+  * `config.services`: a vector of services, at most 4, each `[uuid, chars]`:
+    * `chars`: a vector of characteristics, at most 16 in all, each
+      `[uuid, read, write, notify, indicate, value]`: the properties
+      are booleans (default `false`), `value` the initial value (default `""`).
+
+```atmos
+ble.start([
+    name = "atmos-led",
+    services = [
+        [uuid=SVC, chars=[
+            [uuid=LED, write=true],
+            [uuid=BTN, read=true, notify=true, value="0"],
+        ]],
+    ],
+])
+```
+
+### `ble.stop`
+Ends BLE: each connection ends (**[`:ble.disconnected [reason=0x16]`](#ble)**),
+and a scan in progress (**[`:ble.scan [status="stopped"]`](#ble)**), once
+each. The server is forgotten. `sleep.deep`, `sleep.light` and the end of
+the program call it.
+* **Syntax:** `ble.stop()`
+
+### `ble.advertise`
+Advertises until a central connects (the advertising then stops: the
+program advertises again when it wants more connections, up to 3), or
+until `ble.stop_advertise`. Called again, it advertises with the new
+options. The name goes in the advertisement if it fits, else in the scan
+response.
+* **Syntax:** `ble.advertise([options])`
+* **Arguments:**
+  * `options.name`: `string` (default: the name of `ble.start`).
+  * `options.uuids`: a vector of UUIDs of services, at most 4.
+  * `options.data`: `string`, the manufacturer data.
+  * `options.interval`: a clock duration, 20 ms to 10.24 s (default: the stack's).
+  * `options.connectable`: `boolean` (default `true`).
+* The UUIDs and the data must fit in 31 bytes with the flags (3 bytes):
+  a 128-bit UUID takes 18.
+
+### `ble.stop_advertise`
+* **Syntax:** `ble.stop_advertise()`
+
+### `ble.set` / `ble.get`
+The value of a characteristic lives in the driver: a read of a client
+gets the last `ble.set` (or write of a client), at once, with no event.
+* **Syntax:** `ble.set(uuid, value)`: also notifies (or indicates) the
+  clients that subscribed (a notification carries the first MTU−3 bytes).
+* **Syntax:** `ble.get(uuid)`: the value, `string`.
+
+### `ble.disconnect`
+Ends a connection: **[`:ble.disconnected [reason=0x16]`](#ble)** follows.
+* **Syntax:** `ble.disconnect(conn)`
+
+### `ble.get_mac`
+* **Syntax:** `ble.get_mac()`
+* **Returns:** `string`, the Bluetooth address of the board.
+
+### `ble.scan`
+Scans for advertisements: each one heard is a **[`:ble.adv`](#ble)**,
+and the end is **[`:ble.scan`](#ble)**. One scan at a time.
+* **Syntax:** `ble.scan([options])`
+* **Arguments:**
+  * `options.duration`: a clock duration (default: until `ble.stop_scan`).
+  * `options.active`: `boolean`, asks for the scan responses, which come as
+    advertisements of their own (default `true`).
+  * `options.duplicates`: `boolean`, every advertisement, not each device once (default `false`).
+
+```atmos
+ble.scan([duration=10s])
+watching :ble.scan {
+    loop {
+        val a = await :ble.adv
+        print(a.addr, a.rssi, a.name)
+    }
+}
+```
+
+### `ble.stop_scan`
+Ends the scan: **[`:ble.scan [status="stopped"]`](#ble)**.
+* **Syntax:** `ble.stop_scan()`
+
+### `ble.stats`
+* **Syntax:** `ble.stats()`
+* **Returns:** `[dropped]`: the events lost because the queue (of 16) was
+  full, as with many advertisements and `duplicates=true`.
+
+---
+
+## 9. `debug`
 
 `include "../env/debug.atm"`: memory and steps per second, to compare
 builds on the board.
@@ -580,7 +697,7 @@ spawn debug.Mem(:button)    ;; at each :button
 
 ---
 
-## 9. Events
+## 10. Events
 
 ### `:gpio.change`
 A watched pin changed ([`gpio.watch`](#gpiowatch)).
@@ -663,6 +780,35 @@ loop {
         await(false)
     }
     await(5s)
+}
+```
+
+### `:ble.*`
+All are subtags of `:ble`:
+
+* **`:ble.connected [conn, addr, time]`**: a central connected; `conn` names the connection.
+* **`:ble.disconnected [conn, addr, reason, time]`**: it ended; `reason`
+  is the HCI code (`0x13`: by the other side, `0x16`: by this board, as
+  `ble.stop` and `ble.disconnect`, `0x08`: a timeout).
+* **`:ble.write [conn, uuid, data, time]`**: a client wrote a characteristic (the value is already set).
+* **`:ble.subscribe [conn, uuid, notify, indicate, time]`**: a client turned notifications or indications on or off.
+* **`:ble.mtu [conn, mtu, time]`**: the MTU of the connection was negotiated.
+* **`:ble.adv [addr, rssi, name, uuids, data, connectable, time]`**: an
+  advertisement was heard: `name` and `data` (the manufacturer data) are
+  `nil` if absent, `uuids` a vector (maybe empty).
+* **`:ble.scan [status, time]`**: a scan ended: `"done"` (its duration
+  passed), `"stopped"` (`ble.stop_scan`, `ble.stop` or a sleep) or `"fail"`.
+
+```atmos
+loop {
+    ble.advertise([uuids=[SVC]])
+    val c = await :ble.connected
+    watching :ble.disconnected [conn=c.conn] {
+        loop {
+            val w = await :ble.write [uuid=LED]
+            gpio.write(2, w.data == "1")
+        }
+    }
 }
 ```
 
