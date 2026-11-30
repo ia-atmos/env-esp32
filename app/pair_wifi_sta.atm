@@ -1,0 +1,48 @@
+;; Manual test with two boards, Wi-Fi with no router: this board joins the
+;; access point of app/pair_wifi_ap.atm (running on the other board).
+;;
+;; It prints the connection and its IP, reconnects 3 seconds after a drop,
+;; and pings the AP over ESP-NOW every second, printing each echo with its
+;; round trip. Connected, the station is on the channel of the AP, so the
+;; pings reach it.
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/pair_wifi_sta.atm build
+;;   idf.py -p /dev/ttyUSB1 flash monitor
+
+include "../env/wifi.atm"
+include "../env/espnow.atm"
+
+wifi.connect("atmos-pair", "atmos1234", [power_save="none"])  ;; no power saving: ESP-NOW receives all
+espnow.init()
+print("STA | MAC:", wifi.get_mac())
+
+spawn {
+    var n = 0
+    loop on 1s {
+        set n = n + 1
+        espnow.send("ff:ff:ff:ff:ff:ff", string.format("PING %d %s", n, clock.now))
+        print("ping", n)
+    }
+}
+
+spawn {
+    loop {
+        val r = await :espnow.recv
+        val m = string.split(r.data, " ")
+        val t = tonumber(m@2)
+        if m@0 == "PING" && t != nil {             ;; an echo: "PING <n> <time>"
+            print(string.format("pong %s from %s: %.1f ms", m@1, r.mac, (r.time - t) / 1ms))
+        } else {
+            print("ignored", r.data, "from", r.mac)  ;; not an echo of ours
+        }
+    }
+}
+
+loop {
+    val ip = await :wifi.got_ip
+    print("connected, IP", ip.ip, "channel", wifi.get_channel())
+    val d = await :wifi.disconnected
+    print("disconnected, reason", d.reason, "- retrying in 3s")
+    await 3s
+    wifi.connect("atmos-pair", "atmos1234", [power_save="none"])
+}

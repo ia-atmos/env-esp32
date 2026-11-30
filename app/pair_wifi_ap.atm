@@ -1,0 +1,33 @@
+;; Manual test with two boards, Wi-Fi with no router: this board is the
+;; access point, the other runs app/pair_wifi_sta.atm and joins it.
+;;
+;; It prints the station joining, getting an IP and leaving, and echoes the
+;; ESP-NOW pings of the station, on the channel of the SoftAP.
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/pair_wifi_ap.atm build
+;;   idf.py -p /dev/ttyUSB0 flash monitor
+
+include "../env/wifi.atm"
+include "../env/espnow.atm"
+
+wifi.start_ap("atmos-pair", "atmos1234", [channel=6, max_conn=1])
+espnow.init()                   ;; after Wi-Fi: keeps its channel
+print("AP | SSID atmos-pair | MAC:", wifi.get_mac(), "| channel:", wifi.get_channel())
+
+spawn {
+    loop {
+        val r = await :espnow.recv
+        espnow.add_peer(r.mac)
+        espnow.send(r.mac, r.data)
+        print("echo", r.data, "to", r.mac)
+    }
+}
+
+loop {
+    val e = await :wifi.ap
+    ifs {
+        e ?? :wifi.ap.connected    => print("station joined:", e.mac)
+        e ?? :wifi.ap.sta_ip       => print("station got IP:", e.ip)
+        e ?? :wifi.ap.disconnected => print("station left:", e.mac, "reason", e.reason)
+    }
+}

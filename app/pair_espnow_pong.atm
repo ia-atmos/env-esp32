@@ -1,0 +1,17 @@
+;; Manual test with two boards, ESP-NOW: this board echoes each ping of
+;; app/pair_espnow_ping.atm (running on the other board) back to it.
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/pair_espnow_pong.atm build
+;;   idf.py -p /dev/ttyUSB1 flash monitor
+
+include "../env/espnow.atm"
+
+espnow.init()
+print("pong | MAC:", espnow.get_mac(), "| channel:", espnow.get_channel())
+
+loop {
+    val r = await :espnow.recv
+    espnow.add_peer(r.mac)          ;; a unicast needs the peer (once is enough)
+    espnow.send(r.mac, r.data)
+    print("echo", r.data, "to", r.mac)
+}

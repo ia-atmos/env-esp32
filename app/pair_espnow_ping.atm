@@ -1,0 +1,33 @@
+;; Manual test with two boards, ESP-NOW: this board pings, the other runs
+;; app/pair_espnow_pong.atm and echoes each ping back.
+;;
+;; Every second it broadcasts "PING <n> <time>", and prints each echo with
+;; its round trip. A ping with no pong after it was lost.
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/pair_espnow_ping.atm build
+;;   idf.py -p /dev/ttyUSB0 flash monitor
+
+include "../env/espnow.atm"
+
+espnow.init()
+print("ping | MAC:", espnow.get_mac(), "| channel:", espnow.get_channel())
+
+spawn {
+    var n = 0
+    loop on 1s {
+        set n = n + 1
+        espnow.send("ff:ff:ff:ff:ff:ff", string.format("PING %d %s", n, clock.now))
+        print("ping", n)
+    }
+}
+
+loop {
+    val r = await :espnow.recv
+    val m = string.split(r.data, " ")
+    val t = tonumber(m@2)
+    if m@0 == "PING" && t != nil {             ;; an echo: "PING <n> <time>"
+        print(string.format("pong %s from %s: %.1f ms", m@1, r.mac, (r.time - t) / 1ms))
+    } else {
+        print("ignored", r.data, "from", r.mac)  ;; not an echo of ours
+    }
+}
