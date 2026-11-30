@@ -1,6 +1,6 @@
 // Preferences on the ESP32: drv/drv.h over NVS, one namespace open at a
-// time. From main/preferences.c and lua/esp32/preferences.lua (the Lua
-// version), with the Lua API taken out.
+// time. From main/preferences.c and lua/esp32/preferences.lua of the Lua
+// version (removed; pgvalle-research/atmos-esp32), with the Lua API taken out.
 
 #include <stdbool.h>
 #include <stdint.h>

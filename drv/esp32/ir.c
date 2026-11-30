@@ -1,5 +1,6 @@
 // The IR receiver on the ESP32 (RMT): drv/drv.h over ESP-IDF.
-// From main/ir/ir.c (the Lua version), with the Lua API taken out.
+// From main/ir/ir.c of the Lua version (removed; pgvalle-research/atmos-esp32),
+// with the Lua API taken out.
 
 #include "decoder.h"
 #include "drv.h"

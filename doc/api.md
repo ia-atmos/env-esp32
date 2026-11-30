@@ -3,8 +3,7 @@
 The modules of the C version: Atmos programs compiled to C by
 [ia-atmos/lang](https://github.com/ia-atmos/lang), over the environment
 `env/esp32.atm` and the drivers of `drv/`. For the layers, the build, the
-numeric options and the tests on the host, see [env.md](env.md). The Lua
-version has its own reference, [lua/api.md](lua/api.md).
+numeric options and the tests on the host, see [env.md](env.md).
 
 A program includes the modules it uses; each module is a global table of
 the same name, and only the drivers of the included modules are linked:

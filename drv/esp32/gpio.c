@@ -1,5 +1,6 @@
 // GPIO, ADC and PWM (LEDC) on the ESP32: drv/drv.h over ESP-IDF.
-// From main/gpio.c (the Lua version), with the Lua API taken out.
+// From main/gpio.c of the Lua version (removed; pgvalle-research/atmos-esp32),
+// with the Lua API taken out.
 
 #include <stdbool.h>
 #include <stdint.h>

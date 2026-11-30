@@ -1,5 +1,6 @@
 // ESP-NOW on the ESP32: drv/drv.h over ESP-IDF (Wi-Fi in station mode).
-// From main/espnow.c (the Lua version), with the Lua API taken out.
+// From main/espnow.c of the Lua version (removed; pgvalle-research/atmos-esp32),
+// with the Lua API taken out.
 //
 // The callbacks of ESP-NOW run in the task of Wi-Fi, not in an
 // interrupt: they queue with xQueueSend (the Lua version used the

@@ -2,9 +2,9 @@
 
 The environment `env/esp32.atm` connects an Atmos program, compiled to C
 by [ia-atmos/lang](https://github.com/ia-atmos/lang), to the ESP32. It
-replaces the Lua implementation (`lua/esp32/`, documented in
-[lua/api.md](lua/api.md)), with the same modules, functions and events,
-except for the differences listed at the end. The reference of every
+replaced the Lua implementation (removed; see the history in
+`README.md`), with the same modules, functions and events, except for the
+differences listed at the end. The reference of every
 function and event of this version is [api.md](api.md).
 
 A program includes the modules it uses (each includes the core

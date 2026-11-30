@@ -42,10 +42,11 @@ pointers; on the board it should be less.
 Send: the `[MEM]` line after 1 minute and after 10 minutes (a leak shows
 as the heap `peak` going up).
 
-## 3. Against Lua (#6)
+## 3. Against Lua (#12)
 
-Flash the Lua version (the root project, `atm/init.atm`) and repeat 1 and
-2.
+The Lua version is no longer here (#6): to compare, flash it from
+[pgvalle-research/atmos-esp32](https://github.com/pgvalle-research/atmos-esp32)
+(its root project, `atm/init.atm`) and repeat 1 and 2.
 
 Send: the same numbers, and whether the behaviour differs.
 
@@ -74,4 +75,4 @@ weights are in `app/ultrat/README.md`.
 
 ## 6. Then
 
-If 1 to 3 hold, the Lua version can go (#6, with #8 and #13).
+If 1 to 3 hold, the C version replaces the Lua one on the board too.

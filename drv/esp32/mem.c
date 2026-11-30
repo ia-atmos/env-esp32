@@ -1,6 +1,7 @@
 // The memory on the ESP32: drv/drv.h over heap_caps, FreeRTOS, the
 // linker symbols of the static data, and the image in flash.
-// From main/main.c (the Lua version, `_esp.meminfo`).
+// From main/main.c of the Lua version (`_esp.meminfo`; removed,
+// pgvalle-research/atmos-esp32).
 
 #include "esp_cpu.h"
 #include "esp_flash.h"
