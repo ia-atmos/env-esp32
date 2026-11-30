@@ -68,6 +68,7 @@ typedef enum {
     DRV_SRC_IR,
     DRV_SRC_ESPNOW,
     DRV_SRC_WIFI,
+    DRV_SRC_BLE,
     DRV_SRC_MAX
 } drv_src_t;
 
@@ -359,6 +360,116 @@ const char* drv_rtc_get_str  (const char* key, bool* found, const char** v);
 const char* drv_rtc_is_key   (const char* key, bool* yes);
 const char* drv_rtc_remove   (const char* key);
 void        drv_rtc_clear    (void);
+
+///////////////////////////////////////////////////////////////////////////////
+// BLE (NimBLE): a GATT server, advertising, and scanning
+///////////////////////////////////////////////////////////////////////////////
+
+#define DRV_BLE_SVC_MAX    4        // services of the server
+#define DRV_BLE_CHR_MAX    16       // characteristics, of all its services
+#define DRV_BLE_VAL_MAX    244      // bytes of a value, and of manufacturer data
+#define DRV_BLE_UUID_MAX   37       // "6e400001-b5a3-f393-e0a9-e50e24dcca9e" + NUL
+#define DRV_BLE_NAME_MAX   29       // the name of the device
+#define DRV_BLE_ADV_UUIDS  4        // UUIDs advertised, and reported per advertisement
+#define DRV_BLE_CONN_MAX   3        // connections at once
+
+// the properties of a characteristic
+#define DRV_BLE_F_READ      1
+#define DRV_BLE_F_WRITE     2
+#define DRV_BLE_F_NOTIFY    4
+#define DRV_BLE_F_INDICATE  8
+
+typedef enum {
+    DRV_BLE_NONE = 0,
+    DRV_BLE_CONNECTED,              // a central connected
+    DRV_BLE_DISCONNECTED,           // a connection ended
+    DRV_BLE_WRITE,                  // a client wrote a characteristic
+    DRV_BLE_SUBSCRIBE,              // a client turned notifications on or off
+    DRV_BLE_MTU,                    // the MTU of a connection was negotiated
+    DRV_BLE_ADV,                    // an advertisement was heard (a scan)
+    DRV_BLE_SCAN_DONE,              // a scan ended
+} drv_ble_kind_t;
+
+// Apart from drv_evt_t, which would grow by the data.
+typedef struct {
+    drv_ble_kind_t kind;
+    int64_t time_us;
+    int  conn;                      // CONNECTED, DISCONNECTED, WRITE, SUBSCRIBE, MTU
+    char addr[18];                  // CONNECTED, DISCONNECTED, ADV: "aa:bb:cc:dd:ee:ff"
+    int  reason;                    // DISCONNECTED: the HCI code (0x16: by this board)
+    int  chr;                       // WRITE, SUBSCRIBE: see drv_ble_chr_uuid
+    bool notify, indicate;          // SUBSCRIBE
+    int  mtu;                       // MTU
+    int  rssi;                      // ADV
+    bool connectable;               // ADV
+    char name[DRV_BLE_NAME_MAX+1];  // ADV ("" if none)
+    char uuids[DRV_BLE_ADV_UUIDS][DRV_BLE_UUID_MAX];    // ADV
+    int  nuuids;                    // ADV
+    const char* status;             // SCAN_DONE: "done", "stopped" or "fail" (static)
+    int  len;                       // WRITE: the value; ADV: the manufacturer data
+    uint8_t data[DRV_BLE_VAL_MAX];
+} drv_ble_evt_t;
+
+typedef struct {
+    const char* name;               // NULL: the name of the device
+    const char* uuids[DRV_BLE_ADV_UUIDS];
+    int         nuuids;
+    const uint8_t* data;            // manufacturer data, or NULL
+    int         len;
+    int64_t     interval_us;        // 0: the default of the stack
+    bool        connectable;
+} drv_ble_adv_opts_t;
+
+typedef struct {
+    int64_t duration_us;            // 0: until drv_ble_stop_scan
+    bool    active;                 // asks for the scan responses
+    bool    duplicates;             // reports each advertisement, not each device once
+} drv_ble_scan_opts_t;
+
+typedef struct {
+    uint32_t dropped;               // events lost because the queue was full
+} drv_ble_stats_t;
+
+// Before drv_ble_start: declares a service, then the characteristics of
+// the last service declared (`v`: the initial value). UUIDs are 16-bit
+// ("180f"), 32-bit, or 128-bit ("6e400001-b5a3-f393-e0a9-e50e24dcca9e").
+const char* drv_ble_service (const char* uuid);
+const char* drv_ble_char    (const char* uuid, int flags, const uint8_t* v, int len);
+// Forgets what was declared (after an error of a declaration).
+void        drv_ble_clear   (void);
+
+// Starts BLE with the server declared, and waits until it is ready.
+const char* drv_ble_start   (const char* name);
+// Ends BLE: queues a DISCONNECTED (reason 0x16) for each connection and a
+// SCAN_DONE ("stopped") for a scan in progress, and forgets the server
+// (declare it again before the next drv_ble_start). Does nothing if BLE
+// was not started.
+const char* drv_ble_stop    (void);
+
+// Advertises until a central connects, or drv_ble_stop_advertise (again:
+// with the new options). The name goes in the advertisement if it fits,
+// else in the scan response.
+const char* drv_ble_advertise      (const drv_ble_adv_opts_t* opts);
+const char* drv_ble_stop_advertise (void);
+
+// The value of a characteristic: a set also notifies (or indicates) the
+// clients that subscribed (with the first MTU-3 bytes). `*v` of a get is
+// valid until the next call.
+const char* drv_ble_set (const char* uuid, const uint8_t* v, int len);
+const char* drv_ble_get (const char* uuid, const uint8_t** v, int* len);
+
+const char* drv_ble_disconnect (int conn);
+const char* drv_ble_get_mac    (char mac[18]);
+
+// Scans until `duration_us` passes (SCAN_DONE "done") or drv_ble_stop_scan
+// (SCAN_DONE "stopped"). One scan at a time.
+const char* drv_ble_scan      (const drv_ble_scan_opts_t* opts);
+const char* drv_ble_stop_scan (void);
+
+// The UUID of the characteristic `chr`, as it was declared.
+const char* drv_ble_chr_uuid (int chr);
+void        drv_ble_stats    (drv_ble_stats_t* stats);
+bool        drv_ble_next     (drv_ble_evt_t* evt);
 
 ///////////////////////////////////////////////////////////////////////////////
 // MEMORY

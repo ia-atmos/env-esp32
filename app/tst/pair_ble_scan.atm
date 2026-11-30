@@ -1,0 +1,36 @@
+;; Manual test with two boards, BLE scanning: this board hears the beacon
+;; of app/tst/pair_ble_adv.atm (running on the other board).
+;;
+;; It scans with no end, reporting every advertisement (duplicates), and
+;; prints those of "atmos-beacon" with their signal (RSSI) and counter.
+;; Every 5 seconds it prints how many other devices it heard, and the
+;; advertisements lost to a full queue (many devices around).
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_ble_scan.atm build
+;;   idf.py -p /dev/ttyUSB1 flash monitor
+
+include "../../env/ble.atm"
+
+ble.start()
+print("BLE scanner | MAC:", ble.get_mac())
+ble.scan([duplicates=true])
+
+val others = []
+spawn {
+    loop on 5s {
+        var n = 0
+        loop _, _ in others {
+            set n = n + 1
+        }
+        print("other devices:", n, "| lost:", ble.stats().dropped)
+    }
+}
+
+loop {
+    val a = await :ble.adv
+    if a.name == "atmos-beacon" {
+        print("beacon", a.addr, "rssi", a.rssi, "data", a.data)
+    } else {
+        set others@(a.addr) = true
+    }
+}

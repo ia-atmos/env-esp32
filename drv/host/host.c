@@ -24,6 +24,16 @@
 //      <ms> wifi ap_connected <mac> <aid>          client joined SoftAP
 //      <ms> wifi ap_sta_ip <mac> <ip>              SoftAP client got IP
 //      <ms> wifi ap_disconnected <mac> <aid> <reason>
+//      <ms> ble connect <conn> <addr>              a central connects (if the
+//                  board advertises, connectable: the advertising stops)
+//      <ms> ble disconnect <conn> <reason>         it leaves (HCI reason)
+//      <ms> ble write <conn> <uuid> <data>         it writes a characteristic
+//      <ms> ble subscribe <conn> <uuid> <notify> <indicate>    (0 or 1 each)
+//      <ms> ble mtu <conn> <mtu>                   the MTU was negotiated
+//      <ms> ble read <conn> <uuid>                 it reads (traced, with the value)
+//      <ms> ble adv <addr> <rssi> <connectable> [name=<n>] [uuid=<u>]... [data=<d>]
+//                  an advertisement, heard while scanning (`data=` takes
+//                  the rest of the line)
 //      0 sleep cause <name>                        simulated boot wakeup cause
 //      0 sleep reset <reason>                      simulated reset reason
 //      0 sleep wakeup_pin <pin>                    simulated ext1 wakeup pin
@@ -40,7 +50,9 @@
 // With ESP32_HOST_TRACE set, each action of the program on a driver is
 // printed as `[drv <ms>] ...`.
 //
-// A send of ESP-NOW succeeds at once; the preferences live in memory.
+// A send of ESP-NOW succeeds at once; the preferences live in memory. A
+// ble.set to a characteristic that a client subscribed is traced as
+// `ble.notify <conn> <uuid> <value>`.
 //
 // Wi-Fi and ESP-NOW share the radio, as on the board: it turns off
 // (traced as `radio off`) only when neither uses it.
@@ -55,6 +67,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 #include <time.h>
 
 #include "../drv.h"
@@ -196,16 +209,17 @@ static const char* bad_channel (const char* fn, int ch) {
 ///////////////////////////////////////////////////////////////////////////////
 
 typedef enum { P_FADE, P_PIN, P_IR, P_ESPNOW, P_WIFI, P_WIFI_SCAN, P_WIFI_SCAN_FAIL,
-               P_QUIT } pending_kind_t;
+               P_BLE, P_QUIT } pending_kind_t;
 
 typedef struct {
     int64_t at;
     long seq;           // keeps the order of what happens at the same time
     pending_kind_t kind;
-    int a, b;           // fade: channel; pin: pin, level
+    int a, b;           // fade: channel; pin: pin, level; ble: -, scan generation
     drv_evt_t ir;
     drv_espnow_evt_t now;
     drv_wifi_evt_t wifi;
+    drv_ble_evt_t ble;  // what the script says: the uuid in uuids[0]; NONE: a read
 } pending_t;
 
 static pending_t PEND[PENDING_MAX];
@@ -423,6 +437,11 @@ static void wifi_scan_end (const char* status) {
     wifi_q_put(e);
 }
 
+#define BLE_QUEUE_LEN 16
+static drv_ble_evt_t Q_BLE[BLE_QUEUE_LEN];
+static int Q_BLE_HEAD = 0, Q_BLE_N = 0;
+static void ble_fire (const pending_t* p);
+
 static void pending_fire (pending_t p) {
     switch (p.kind) {
         case P_FADE: {
@@ -537,6 +556,9 @@ static void pending_fire (pending_t p) {
             break;
         case P_WIFI_SCAN_FAIL:
             wifi_scan_end("fail");
+            break;
+        case P_BLE:
+            ble_fire(&p);
             break;
         case P_QUIT:
             QUIT = true;
@@ -799,6 +821,91 @@ static void script_read (void) {
                 script_fail(path, n, line);
             }
             continue;
+        } else if (!strcmp(what, "ble")) {
+            char sub[16];
+            int len = 0;
+            if (sscanf(rest, "%15s %n", sub, &len) < 1) {
+                script_fail(path, n, line);
+            }
+            const char* args = rest + len;
+            drv_ble_evt_t* e = &p.ble;
+            char* u = e->uuids[0];
+            p.kind = P_BLE;
+            if (!strcmp(sub, "connect")) {
+                e->kind = DRV_BLE_CONNECTED;
+                if (sscanf(args, "%d %17s", &e->conn, e->addr) != 2) {
+                    script_fail(path, n, line);
+                }
+            } else if (!strcmp(sub, "disconnect")) {
+                e->kind = DRV_BLE_DISCONNECTED;
+                if (sscanf(args, "%d %i", &e->conn, &e->reason) != 2) {
+                    script_fail(path, n, line);
+                }
+            } else if (!strcmp(sub, "write")) {
+                int off = 0;
+                e->kind = DRV_BLE_WRITE;
+                if (sscanf(args, "%d %36s %n", &e->conn, u, &off) < 2) {
+                    script_fail(path, n, line);
+                }
+                e->len = (int) strlen(args + off);
+                if (e->len > DRV_BLE_VAL_MAX) {
+                    script_fail(path, n, line);
+                }
+                memcpy(e->data, args + off, e->len);
+            } else if (!strcmp(sub, "subscribe")) {
+                int nt, in;
+                e->kind = DRV_BLE_SUBSCRIBE;
+                if (sscanf(args, "%d %36s %d %d", &e->conn, u, &nt, &in) != 4) {
+                    script_fail(path, n, line);
+                }
+                e->notify = nt;
+                e->indicate = in;
+            } else if (!strcmp(sub, "mtu")) {
+                e->kind = DRV_BLE_MTU;
+                if (sscanf(args, "%d %d", &e->conn, &e->mtu) != 2) {
+                    script_fail(path, n, line);
+                }
+            } else if (!strcmp(sub, "read")) {
+                e->kind = DRV_BLE_NONE;
+                if (sscanf(args, "%d %36s", &e->conn, u) != 2) {
+                    script_fail(path, n, line);
+                }
+            } else if (!strcmp(sub, "adv")) {
+                int cn, off = 0;
+                e->kind = DRV_BLE_ADV;
+                if (sscanf(args, "%17s %d %d %n", e->addr, &e->rssi, &cn, &off) < 3) {
+                    script_fail(path, n, line);
+                }
+                e->connectable = cn;
+                const char* t = args + off;
+                while (*t != '\0') {
+                    t += strspn(t, " ");
+                    if (!strncmp(t, "data=", 5)) {
+                        e->len = (int) strlen(t + 5);
+                        if (e->len > DRV_BLE_VAL_MAX) {
+                            script_fail(path, n, line);
+                        }
+                        memcpy(e->data, t + 5, e->len);
+                        break;
+                    }
+                    char tok[64];
+                    int k = 0;
+                    if (sscanf(t, "%63s%n", tok, &k) != 1) {
+                        break;
+                    }
+                    t += k;
+                    if (!strncmp(tok, "name=", 5) && strlen(tok+5) <= DRV_BLE_NAME_MAX) {
+                        strcpy(e->name, tok + 5);
+                    } else if (!strncmp(tok, "uuid=", 5) && strlen(tok+5) < DRV_BLE_UUID_MAX
+                               && e->nuuids < DRV_BLE_ADV_UUIDS) {
+                        strcpy(e->uuids[e->nuuids++], tok + 5);
+                    } else {
+                        script_fail(path, n, line);
+                    }
+                }
+            } else {
+                script_fail(path, n, line);
+            }
         } else if (!strcmp(what, "quit")) {
             p.kind = P_QUIT;
         } else {
@@ -838,7 +945,7 @@ int64_t drv_clock_wait (int64_t max_us) {
     if (QUIT) {
         return -1;
     }
-    if (Q_GPIO.n>0 || Q_IR.n>0 || Q_NOW_N>0 || Q_WIFI_N>0) {
+    if (Q_GPIO.n>0 || Q_IR.n>0 || Q_NOW_N>0 || Q_WIFI_N>0 || Q_BLE_N>0) {
         return 0;           // the secondaries have events to emit
     }
     int k = pending_next();
@@ -1515,6 +1622,407 @@ bool drv_wifi_next (drv_wifi_evt_t* evt) {
     *evt = Q_WIFI[Q_WIFI_HEAD];
     Q_WIFI_HEAD = (Q_WIFI_HEAD + 1) % WIFI_QUEUE_LEN;
     Q_WIFI_N--;
+    return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// BLE
+///////////////////////////////////////////////////////////////////////////////
+
+#define HOST_BLE_MAC "24:0a:c4:00:00:03"
+#define HCI_LOCAL    0x16           // connection terminated by the local host
+
+typedef struct {
+    char    uuid[DRV_BLE_UUID_MAX];
+    int     flags;
+    uint8_t val[DRV_BLE_VAL_MAX];
+    int     len;
+} host_chr_t;
+
+typedef struct {
+    bool    used;
+    int     conn;
+    char    addr[18];
+    uint8_t sub[DRV_BLE_CHR_MAX];   // 1: notify, 2: indicate
+} host_conn_t;
+
+static bool BLE_ON = false;
+static bool BLE_ADV = false, BLE_ADV_CONN = false;
+static bool BLE_SCANNING = false;
+static int  BLE_SCAN_GEN = 0;
+static uint32_t BLE_DROPPED = 0;
+static host_chr_t  BLE_CHR[DRV_BLE_CHR_MAX];
+static int BLE_NCHR = 0, BLE_NSVC = 0;
+static host_conn_t BLE_CONNS[DRV_BLE_CONN_MAX];
+
+static void ble_q_put (const drv_ble_evt_t* e, bool force) {
+    if (Q_BLE_N == BLE_QUEUE_LEN) {
+        if (!force) {
+            BLE_DROPPED++;
+            return;
+        }
+        Q_BLE_HEAD = (Q_BLE_HEAD + 1) % BLE_QUEUE_LEN;     // the oldest gives place
+        Q_BLE_N--;
+    }
+    Q_BLE[(Q_BLE_HEAD + Q_BLE_N++) % BLE_QUEUE_LEN] = *e;
+}
+
+static bool peek_ble (int64_t* t) {
+    if (Q_BLE_N == 0) {
+        return false;
+    }
+    *t = Q_BLE[Q_BLE_HEAD].time_us;
+    return true;
+}
+
+// "180f", "0000180f", or "6e400001-b5a3-f393-e0a9-e50e24dcca9e": the
+// bytes it takes in advertising data, or 0 if invalid
+static int ble_uuid_size (const char* s) {
+    size_t n = strlen(s);
+    if (n==4 || n==8) {
+        for (size_t i=0; i<n; i++) {
+            if (!isxdigit((unsigned char) s[i])) return 0;
+        }
+        return (int) n / 2;
+    }
+    if (n != 36) {
+        return 0;
+    }
+    for (size_t i=0; i<n; i++) {
+        bool dash = (i==8 || i==13 || i==18 || i==23);
+        if (dash ? s[i]!='-' : !isxdigit((unsigned char) s[i])) return 0;
+    }
+    return 16;
+}
+
+static int ble_chr_find (const char* uuid) {
+    for (int i=0; i<BLE_NCHR; i++) {
+        if (!strcasecmp(BLE_CHR[i].uuid, uuid)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static host_conn_t* ble_conn_find (int conn) {
+    for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+        if (BLE_CONNS[i].used && BLE_CONNS[i].conn==conn) {
+            return &BLE_CONNS[i];
+        }
+    }
+    return NULL;
+}
+
+// What the script says happens, checked when it happens.
+static void ble_fire (const pending_t* p) {
+    drv_ble_evt_t e = p->ble;
+    e.time_us = NOW;
+    if (!BLE_ON) {
+        return;
+    }
+    host_conn_t* c = ble_conn_find(e.conn);
+    int k = (e.kind==DRV_BLE_WRITE || e.kind==DRV_BLE_SUBSCRIBE || e.kind==DRV_BLE_NONE)
+          ? ble_chr_find(e.uuids[0]) : -1;
+    switch (e.kind) {
+        case DRV_BLE_CONNECTED:
+            if (!BLE_ADV || !BLE_ADV_CONN || c!=NULL) {
+                return;                 // nothing to connect to
+            }
+            for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+                if (!BLE_CONNS[i].used) {
+                    memset(&BLE_CONNS[i], 0, sizeof(BLE_CONNS[i]));
+                    BLE_CONNS[i].used = true;
+                    BLE_CONNS[i].conn = e.conn;
+                    strcpy(BLE_CONNS[i].addr, e.addr);
+                    BLE_ADV = false;    // as the board: a connection ends it
+                    ble_q_put(&e, false);
+                    return;
+                }
+            }
+            return;
+        case DRV_BLE_DISCONNECTED:
+            if (c == NULL) {
+                return;
+            }
+            strcpy(e.addr, c->addr);
+            c->used = false;
+            break;
+        case DRV_BLE_WRITE:
+            if (c==NULL || k<0 || !(BLE_CHR[k].flags & DRV_BLE_F_WRITE)) {
+                return;                 // the stack rejects it
+            }
+            memcpy(BLE_CHR[k].val, e.data, e.len);
+            BLE_CHR[k].len = e.len;
+            e.chr = k;
+            break;
+        case DRV_BLE_SUBSCRIBE:
+            if (c==NULL || k<0 ||
+                !(BLE_CHR[k].flags & (DRV_BLE_F_NOTIFY|DRV_BLE_F_INDICATE))) {
+                return;
+            }
+            c->sub[k] = (e.notify ? 1 : 0) | (e.indicate ? 2 : 0);
+            e.chr = k;
+            break;
+        case DRV_BLE_MTU:
+            if (c == NULL) {
+                return;
+            }
+            break;
+        case DRV_BLE_NONE:              // a read: the client gets the value
+            if (c!=NULL && k>=0 && (BLE_CHR[k].flags & DRV_BLE_F_READ)) {
+                trace("ble.read %d %s -> %.*s", e.conn, BLE_CHR[k].uuid,
+                      BLE_CHR[k].len, (const char*) BLE_CHR[k].val);
+            }
+            return;
+        case DRV_BLE_ADV:
+            if (!BLE_SCANNING) {
+                return;
+            }
+            break;
+        case DRV_BLE_SCAN_DONE:
+            if (!BLE_SCANNING || p->b!=BLE_SCAN_GEN) {
+                return;                 // a scan before, already ended
+            }
+            BLE_SCANNING = false;
+            e.status = "done";
+            break;
+    }
+    ble_q_put(&e, false);
+}
+
+static const char* ble_not_started (const char* fn) {
+    return drv_errf("%s : BLE is not started (ble.start)", fn);
+}
+
+const char* drv_ble_service (const char* uuid) {
+    if (BLE_ON) {
+        return drv_errf("ble.start : BLE is already started");
+    }
+    if (BLE_NSVC == DRV_BLE_SVC_MAX) {
+        return drv_errf("ble.start : too many services (max %d)", DRV_BLE_SVC_MAX);
+    }
+    if (ble_uuid_size(uuid) == 0) {
+        return drv_errf("ble.start : invalid UUID '%s'", uuid);
+    }
+    BLE_NSVC++;
+    return NULL;
+}
+
+const char* drv_ble_char (const char* uuid, int flags, const uint8_t* v, int len) {
+    if (BLE_NSVC == 0) {
+        return drv_errf("ble.start : a characteristic with no service");
+    }
+    if (BLE_NCHR == DRV_BLE_CHR_MAX) {
+        return drv_errf("ble.start : too many characteristics (max %d)", DRV_BLE_CHR_MAX);
+    }
+    if (ble_chr_find(uuid) >= 0) {
+        return drv_errf("ble.start : duplicated characteristic '%s'", uuid);
+    }
+    if (len > DRV_BLE_VAL_MAX) {
+        return drv_errf("ble.start : value of '%s' longer than %d bytes", uuid, DRV_BLE_VAL_MAX);
+    }
+    if (ble_uuid_size(uuid) == 0) {
+        return drv_errf("ble.start : invalid UUID '%s'", uuid);
+    }
+    host_chr_t* c = &BLE_CHR[BLE_NCHR++];
+    memset(c, 0, sizeof(*c));
+    strcpy(c->uuid, uuid);
+    c->flags = flags;
+    if (len > 0) {
+        memcpy(c->val, v, len);
+    }
+    c->len = len;
+    return NULL;
+}
+
+void drv_ble_clear (void) {
+    if (!BLE_ON) {
+        BLE_NSVC = BLE_NCHR = 0;
+    }
+}
+
+const char* drv_ble_start (const char* name) {
+    if (BLE_ON) {
+        return drv_errf("ble.start : BLE is already started");
+    }
+    if (strlen(name) > DRV_BLE_NAME_MAX) {
+        return drv_errf("ble.start : name longer than %d characters", DRV_BLE_NAME_MAX);
+    }
+    drv_source_add(DRV_SRC_BLE, peek_ble);
+    trace("ble.start %s (%d services, %d characteristics)", name, BLE_NSVC, BLE_NCHR);
+    BLE_ON = true;
+    BLE_ADV = BLE_SCANNING = false;
+    memset(BLE_CONNS, 0, sizeof(BLE_CONNS));
+    return NULL;
+}
+
+const char* drv_ble_stop (void) {
+    if (!BLE_ON) {
+        return NULL;
+    }
+    trace("ble.stop");
+    for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+        if (BLE_CONNS[i].used) {
+            drv_ble_evt_t e = { .kind=DRV_BLE_DISCONNECTED, .time_us=NOW,
+                                .conn=BLE_CONNS[i].conn, .reason=HCI_LOCAL };
+            strcpy(e.addr, BLE_CONNS[i].addr);
+            ble_q_put(&e, true);
+            BLE_CONNS[i].used = false;
+        }
+    }
+    if (BLE_SCANNING) {
+        drv_ble_evt_t e = { .kind=DRV_BLE_SCAN_DONE, .time_us=NOW, .status="stopped" };
+        ble_q_put(&e, true);
+    }
+    BLE_ON = BLE_ADV = BLE_SCANNING = false;
+    BLE_SCAN_GEN++;
+    BLE_NSVC = BLE_NCHR = 0;
+    return NULL;
+}
+
+const char* drv_ble_advertise (const drv_ble_adv_opts_t* o) {
+    if (!BLE_ON) {
+        return ble_not_started("ble.advertise");
+    }
+    int u16 = 0, u32 = 0, u128 = 0;
+    for (int i=0; i<o->nuuids; i++) {
+        switch (ble_uuid_size(o->uuids[i])) {
+            case 2:  u16++;  break;
+            case 4:  u32++;  break;
+            case 16: u128++; break;
+            default: return drv_errf("ble.advertise : invalid UUID '%s'", o->uuids[i]);
+        }
+    }
+    const char* name = (o->name != NULL) ? o->name : "";
+    if (strlen(name) > DRV_BLE_NAME_MAX) {
+        return drv_errf("ble.advertise : name longer than %d characters", DRV_BLE_NAME_MAX);
+    }
+    int used = 3 + (u16 ? 2+2*u16 : 0) + (u32 ? 2+4*u32 : 0) + (u128 ? 2+16*u128 : 0)
+                 + ((o->data != NULL && o->len > 0) ? 2+o->len : 0);
+    if (used > 31) {
+        return drv_errf("ble.advertise : advertising data of %d bytes (max 31)", used);
+    }
+    if (o->interval_us > 0 && (o->interval_us < 20000 || o->interval_us > 10240000)) {
+        return drv_errf("ble.advertise : interval out of 20 ms to 10.24 s");
+    }
+    trace("ble.advertise%s%s%s%.*s%s", (o->name != NULL) ? " " : "", name,
+          (o->data != NULL && o->len > 0) ? " data=" : "",
+          (o->data != NULL) ? o->len : 0, (o->data != NULL) ? (const char*) o->data : "",
+          o->connectable ? "" : " (non-connectable)");
+    BLE_ADV = true;
+    BLE_ADV_CONN = o->connectable;
+    return NULL;
+}
+
+const char* drv_ble_stop_advertise (void) {
+    if (!BLE_ON) {
+        return ble_not_started("ble.stop_advertise");
+    }
+    if (BLE_ADV) {
+        trace("ble.stop_advertise");
+    }
+    BLE_ADV = false;
+    return NULL;
+}
+
+const char* drv_ble_set (const char* uuid, const uint8_t* v, int len) {
+    int k = ble_chr_find(uuid);
+    if (k < 0) {
+        return drv_errf("ble.set : unknown characteristic '%s'", uuid);
+    }
+    if (len > DRV_BLE_VAL_MAX) {
+        return drv_errf("ble.set : value longer than %d bytes", DRV_BLE_VAL_MAX);
+    }
+    memcpy(BLE_CHR[k].val, v, len);
+    BLE_CHR[k].len = len;
+    trace("ble.set %s %.*s", uuid, len, (const char*) v);
+    for (int i=0; BLE_ON && i<DRV_BLE_CONN_MAX; i++) {
+        if (BLE_CONNS[i].used && BLE_CONNS[i].sub[k]) {
+            trace("ble.%s %d %s %.*s", (BLE_CONNS[i].sub[k] & 1) ? "notify" : "indicate",
+                  BLE_CONNS[i].conn, uuid, len, (const char*) v);
+        }
+    }
+    return NULL;
+}
+
+const char* drv_ble_get (const char* uuid, const uint8_t** v, int* len) {
+    int k = ble_chr_find(uuid);
+    if (k < 0) {
+        return drv_errf("ble.get : unknown characteristic '%s'", uuid);
+    }
+    *v = BLE_CHR[k].val;
+    *len = BLE_CHR[k].len;
+    return NULL;
+}
+
+const char* drv_ble_disconnect (int conn) {
+    if (!BLE_ON) {
+        return ble_not_started("ble.disconnect");
+    }
+    if (ble_conn_find(conn) == NULL) {
+        return drv_errf("ble.disconnect : no such connection (%d)", conn);
+    }
+    trace("ble.disconnect %d", conn);
+    pending_t p = { .at=NOW, .kind=P_BLE };    // as the board: the event comes after
+    p.ble.kind = DRV_BLE_DISCONNECTED;
+    p.ble.conn = conn;
+    p.ble.reason = HCI_LOCAL;
+    pending_add(p);
+    return NULL;
+}
+
+const char* drv_ble_get_mac (char mac[18]) {
+    strcpy(mac, HOST_BLE_MAC);
+    return NULL;
+}
+
+const char* drv_ble_scan (const drv_ble_scan_opts_t* o) {
+    if (!BLE_ON) {
+        return ble_not_started("ble.scan");
+    }
+    if (BLE_SCANNING) {
+        return drv_errf("ble.scan : a scan is in progress");
+    }
+    trace("ble.scan%s", o->active ? " active" : "");
+    BLE_SCANNING = true;
+    BLE_SCAN_GEN++;
+    if (o->duration_us > 0) {
+        pending_t p = { .at=NOW+o->duration_us, .kind=P_BLE, .b=BLE_SCAN_GEN };
+        p.ble.kind = DRV_BLE_SCAN_DONE;
+        pending_add(p);
+    }
+    return NULL;
+}
+
+const char* drv_ble_stop_scan (void) {
+    if (!BLE_ON) {
+        return ble_not_started("ble.stop_scan");
+    }
+    if (BLE_SCANNING) {
+        trace("ble.stop_scan");
+        drv_ble_evt_t e = { .kind=DRV_BLE_SCAN_DONE, .time_us=NOW, .status="stopped" };
+        ble_q_put(&e, true);
+        BLE_SCANNING = false;
+        BLE_SCAN_GEN++;
+    }
+    return NULL;
+}
+
+const char* drv_ble_chr_uuid (int chr) {
+    return (chr>=0 && chr<BLE_NCHR) ? BLE_CHR[chr].uuid : "";
+}
+
+void drv_ble_stats (drv_ble_stats_t* st) {
+    st->dropped = BLE_DROPPED;
+}
+
+bool drv_ble_next (drv_ble_evt_t* evt) {
+    if (Q_BLE_N == 0) {
+        return false;
+    }
+    *evt = Q_BLE[Q_BLE_HEAD];
+    Q_BLE_HEAD = (Q_BLE_HEAD + 1) % BLE_QUEUE_LEN;
+    Q_BLE_N--;
     return true;
 }
 

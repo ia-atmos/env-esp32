@@ -1,0 +1,77 @@
+;; Manual test, one board and a phone: the board is the BLE peripheral
+;; "atmos-led", to explore with a phone app such as nRF Connect.
+;;
+;; One service (SVC) with three characteristics:
+;;   LED   (write)          "1" lights GPIO 2 (the LED of most boards), else off
+;;   BTN   (read, notify)   "1" while the BOOT button (GPIO 0) is pressed, else "0"
+;;   COUNT (read, notify)   a counter, every second
+;;
+;; It prints the connections, the MTU, the subscriptions and the writes,
+;; and advertises again after each disconnection.
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/ble_peripheral.atm build
+;;   idf.py -p /dev/ttyUSB0 flash monitor
+
+include "../../env/gpio.atm"
+include "../../env/ble.atm"
+
+val SVC   = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+val LED   = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+val BTN   = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+val COUNT = "6e400004-b5a3-f393-e0a9-e50e24dcca9e"
+
+ble.start([
+    name = "atmos-led",
+    services = [
+        [uuid=SVC, chars=[
+            [uuid=LED,   write=true],
+            [uuid=BTN,   read=true, notify=true, value="0"],
+            [uuid=COUNT, read=true, notify=true, value="0"],
+        ]],
+    ],
+])
+print("BLE peripheral atmos-led | MAC:", ble.get_mac())
+
+gpio.setup(2, "output")
+gpio.setup(0, "input_pullup")
+gpio.watch(0)
+
+spawn {
+    loop {
+        val e = await :gpio.change [pin=0]
+        ble.set(BTN, if e.value == 0 => "1" => "0")
+    }
+}
+
+spawn {
+    var n = 0
+    loop on 1s {
+        set n = n + 1
+        ble.set(COUNT, tostring(n))
+    }
+}
+
+spawn {
+    loop {
+        val e = await :ble
+        ifs {
+            e ?? :ble.mtu       => print("MTU", e.mtu, "on", e.conn)
+            e ?? :ble.subscribe => print("subscribe", e.uuid, "notify", e.notify, "on", e.conn)
+        }
+    }
+}
+
+loop {
+    ble.advertise([uuids=[SVC]])
+    print("advertising")
+    val c = await :ble.connected
+    print("connected:", c.addr, "conn", c.conn)
+    val d = watching :ble.disconnected [conn=c.conn] {
+        loop {
+            val w = await :ble.write [uuid=LED]
+            gpio.write(2, w.data == "1")
+            print("LED", w.data)
+        }
+    }
+    print("disconnected, reason", d.reason)
+}

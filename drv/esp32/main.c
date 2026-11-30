@@ -3,8 +3,10 @@
 // ia-atmos/lang, compiled with `-Dmain=atmos_main`), which calls the
 // `step` of the environments of env/esp32.atm.
 
+#include <stdbool.h>
 #include <stdio.h>
 
+#include "esp_bt.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -17,6 +19,11 @@
 int  atmos_main (int argc, char** argv);
 void drv_clock_init (void);
 
+// Defined by drv/esp32/ble.c, which only a program that includes
+// env/ble.atm links: with no BLE, the memory that the build reserves for
+// the Bluetooth controller goes back to the heap.
+__attribute__((weak)) bool drv_ble_linked (void);
+
 void app_main (void) {
     setvbuf(stdout, NULL, _IONBF, 0);
 
@@ -27,6 +34,12 @@ void app_main (void) {
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+
+#if CONFIG_BT_ENABLED
+    if (drv_ble_linked == NULL) {
+        (void) esp_bt_controller_mem_release(ESP_BT_MODE_BTDM);
+    }
+#endif
 
     drv_clock_init();
 

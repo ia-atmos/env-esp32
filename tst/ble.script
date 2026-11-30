@@ -1,0 +1,22 @@
+# the server: conn 1, then conn 2 (after a non-connectable advertising)
+100   ble connect 1 aa:bb:cc:dd:ee:01
+150   ble mtu 1 247
+200   ble read 1 6e400003-b5a3-f393-e0a9-e50e24dcca9e
+250   ble subscribe 1 6e400003-b5a3-f393-e0a9-e50e24dcca9e 1 0
+300   ble write 1 6e400002-b5a3-f393-e0a9-e50e24dcca9e 1
+320   ble write 1 6e400003-b5a3-f393-e0a9-e50e24dcca9e 9
+350   ble read 1 6e400003-b5a3-f393-e0a9-e50e24dcca9e
+400   ble disconnect 1 0x13
+450   ble connect 2 aa:bb:cc:dd:ee:02
+1000  ble connect 2 aa:bb:cc:dd:ee:02
+
+# the scanner (from 1000: a scan of 2 s, then a passive scan stopped)
+1500  ble adv 11:22:33:44:55:66 -60 1 name=thermo uuid=181a data=T21
+1600  ble adv 11:22:33:44:55:77 -80 0
+3500  ble adv 11:22:33:44:55:88 -70 1 name=late
+
+# a light sleep stops the connection and the scan
+3600  ble connect 3 aa:bb:cc:dd:ee:03
+
+# started again: conn 4, stopped by the end of the program
+5000  ble connect 4 aa:bb:cc:dd:ee:04

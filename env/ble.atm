@@ -1,0 +1,348 @@
+;; BLE: a GATT server (the board as a peripheral), advertising, and
+;; scanning (NimBLE). The central (the board connects to a peripheral)
+;; is not done yet (.claude/plans/261130-ble.md, phase 3).
+;;
+;; Events:
+;;      :ble.connected    [conn, addr, time]            a central connected
+;;      :ble.disconnected [conn, addr, reason, time]    a connection ended
+;;      :ble.write        [conn, uuid, data, time]      a client wrote a characteristic
+;;      :ble.subscribe    [conn, uuid, notify, indicate, time]
+;;      :ble.mtu          [conn, mtu, time]
+;;      :ble.adv          [addr, rssi, name, uuids, data, connectable, time]
+;;      :ble.scan         [status, time]                a scan ended:
+;;                                                      "done", "stopped" or "fail"
+;;
+;; A characteristic is named by its UUID, as declared in ble.start. Its
+;; value lives in the driver: a read of a client gets the last ble.set (or
+;; write), and a ble.set notifies the clients that subscribed.
+;;
+;; `ble.stop` ends the connections (:ble.disconnected [reason=0x16]) and a
+;; scan in progress (:ble.scan [status="stopped"]), once each. Sleep and
+;; the end of the program call it. BLE has its own controller: it does not
+;; stop Wi-Fi or ESP-NOW, nor do they stop it, but they share the antenna.
+
+include "esp32.atm"
+
+```:prelude
+#include <string.h>
+
+static drv_ble_evt_t   esp_ble_evt;
+static drv_ble_stats_t esp_ble_st;
+static char            esp_ble_mac[18];
+
+static AVal esp_ble_get (ATab* t, const char* k) {
+    AVal ks = a_strz(k);
+    AVal v = a_tab_get(t, ks);
+    a_dec(ks);
+    return v;
+}
+
+static int esp_ble_bool (ATab* t, const char* k, int dflt) {
+    AVal v = esp_ble_get(t, k);
+    return (v.type == A_NIL) ? dflt : a_truthy(v);
+}
+
+// a string, or nil (NULL)
+static AStatus esp_ble_opt_str (const char* fn, const char* k, AVal v, const char** out) {
+    if (v.type == A_NIL) {
+        *out = NULL;
+        return A_OK;
+    }
+    return esp_str_for(fn, k, v, out);
+}
+
+static AStatus esp_ble_table (const char* fn, const char* k, AVal v) {
+    return (v.type == A_TAB) ? A_OK : a_error("%s : expected a table for %s", fn, k);
+}
+
+// services: [[uuid, chars=[[uuid, read, write, notify, indicate, value], ...]], ...]
+static AStatus esp_ble_declare (AVal svcs) {
+    const char* fn = "ble.start";
+    if (svcs.type == A_NIL) {
+        return A_OK;
+    }
+    AStatus st = esp_ble_table(fn, "config.services", svcs);
+    ATab* ts = (st == A_OK) ? A_TAB_OF(svcs) : NULL;
+    for (uint32_t i=0; st==A_OK && i<ts->an; i++) {
+        AVal s = ts->arr[i];
+        const char* u = NULL;
+        st = esp_ble_table(fn, "a service", s);
+        if (st == A_OK) st = esp_str_for(fn, "service.uuid", esp_ble_get(A_TAB_OF(s), "uuid"), &u);
+        if (st == A_OK) st = esp_chk(drv_ble_service(u));
+        AVal cs = (st == A_OK) ? esp_ble_get(A_TAB_OF(s), "chars") : a_nil();
+        if (st==A_OK && cs.type!=A_NIL) {
+            st = esp_ble_table(fn, "service.chars", cs);
+            ATab* tc = (st == A_OK) ? A_TAB_OF(cs) : NULL;
+            for (uint32_t j=0; st==A_OK && j<tc->an; j++) {
+                AVal c = tc->arr[j];
+                const char* cu = NULL;
+                const char* v = NULL;
+                st = esp_ble_table(fn, "a characteristic", c);
+                ATab* t = (st == A_OK) ? A_TAB_OF(c) : NULL;
+                if (st == A_OK) st = esp_str_for(fn, "char.uuid", esp_ble_get(t, "uuid"), &cu);
+                AVal val = (st == A_OK) ? esp_ble_get(t, "value") : a_nil();
+                if (st == A_OK) st = esp_ble_opt_str(fn, "char.value", val, &v);
+                if (st == A_OK) {
+                    int f = (esp_ble_bool(t, "read",     0) ? DRV_BLE_F_READ     : 0)
+                          | (esp_ble_bool(t, "write",    0) ? DRV_BLE_F_WRITE    : 0)
+                          | (esp_ble_bool(t, "notify",   0) ? DRV_BLE_F_NOTIFY   : 0)
+                          | (esp_ble_bool(t, "indicate", 0) ? DRV_BLE_F_INDICATE : 0);
+                    int len = (v == NULL) ? 0 : (int) A_STR_OF(val)->len;
+                    st = esp_chk(drv_ble_char(cu, f, (const uint8_t*) v, len));
+                }
+            }
+        }
+    }
+    return st;
+}
+
+static AStatus esp_ble_start (AVal cfg) {
+    const char* fn = "ble.start";
+    const char* name = "atmos";
+    AVal svcs = a_nil();
+    AStatus st = A_OK;
+    if (cfg.type != A_NIL) {
+        st = esp_ble_table(fn, "config", cfg);
+        if (st == A_OK) {
+            const char* n = NULL;
+            st = esp_ble_opt_str(fn, "config.name", esp_ble_get(A_TAB_OF(cfg), "name"), &n);
+            if (n != NULL) {
+                name = n;
+            }
+            svcs = esp_ble_get(A_TAB_OF(cfg), "services");
+        }
+    }
+    if (st == A_OK) st = esp_ble_declare(svcs);
+    if (st == A_OK) st = esp_chk(drv_ble_start(name));
+    if (st != A_OK) {
+        drv_ble_clear();
+    }
+    return st;
+}
+
+// options: [name, uuids=[...], data, interval, connectable=true]
+static AStatus esp_ble_adv (AVal opts) {
+    const char* fn = "ble.advertise";
+    drv_ble_adv_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.connectable = true;
+    if (opts.type == A_NIL) {
+        return esp_chk(drv_ble_advertise(&o));
+    }
+    AStatus st = esp_ble_table(fn, "options", opts);
+    if (st != A_OK) return st;
+    ATab* t = A_TAB_OF(opts);
+    st = esp_ble_opt_str(fn, "options.name", esp_ble_get(t, "name"), &o.name);
+    AVal us = esp_ble_get(t, "uuids");
+    if (st==A_OK && us.type!=A_NIL) {
+        st = esp_ble_table(fn, "options.uuids", us);
+        ATab* tu = (st == A_OK) ? A_TAB_OF(us) : NULL;
+        if (st==A_OK && tu->an>DRV_BLE_ADV_UUIDS) {
+            st = a_error("%s : too many options.uuids (max %d)", fn, DRV_BLE_ADV_UUIDS);
+        }
+        for (uint32_t i=0; st==A_OK && i<tu->an; i++) {
+            st = esp_str_for(fn, "options.uuids", tu->arr[i], &o.uuids[o.nuuids++]);
+        }
+    }
+    AVal d = esp_ble_get(t, "data");
+    const char* ds = NULL;
+    if (st == A_OK) st = esp_ble_opt_str(fn, "options.data", d, &ds);
+    if (ds != NULL) {
+        o.data = (const uint8_t*) ds;
+        o.len  = (int) A_STR_OF(d)->len;
+    }
+    AVal iv = esp_ble_get(t, "interval");
+    if (st==A_OK && iv.type!=A_NIL) {
+        int64_t n = 0;
+        st = esp_int_for(fn, "options.interval", iv, &n);
+        o.interval_us = n * A_CLOCK_US;
+    }
+    o.connectable = esp_ble_bool(t, "connectable", 1);
+    if (st == A_OK) st = esp_chk(drv_ble_advertise(&o));
+    return st;
+}
+
+// options: [duration, active=true, duplicates=false]
+static AStatus esp_ble_scan (AVal opts) {
+    const char* fn = "ble.scan";
+    drv_ble_scan_opts_t o = { .duration_us=0, .active=true, .duplicates=false };
+    AStatus st = A_OK;
+    if (opts.type != A_NIL) {
+        st = esp_ble_table(fn, "options", opts);
+        ATab* t = (st == A_OK) ? A_TAB_OF(opts) : NULL;
+        AVal dv = (st == A_OK) ? esp_ble_get(t, "duration") : a_nil();
+        if (st==A_OK && dv.type!=A_NIL) {
+            if (!a_isnum(dv) || a_dbl(dv) <= 0) {
+                st = a_error("%s : expected a positive duration for options.duration", fn);
+            } else {
+                o.duration_us = (int64_t) (a_dbl(dv) * A_CLOCK_US);
+            }
+        }
+        if (st == A_OK) {
+            o.active     = esp_ble_bool(t, "active", 1);
+            o.duplicates = esp_ble_bool(t, "duplicates", 0);
+        }
+    }
+    if (st == A_OK) st = esp_chk(drv_ble_scan(&o));
+    return st;
+}
+
+static AStatus esp_ble_set (AVal uuid, AVal v) {
+    const char* u = NULL;
+    const char* s = NULL;
+    AStatus st = esp_str("ble.set", 1, uuid, &u);
+    if (st == A_OK) st = esp_str("ble.set", 2, v, &s);
+    if (st == A_OK) st = esp_chk(drv_ble_set(u, (const uint8_t*) s, (int) A_STR_OF(v)->len));
+    return st;
+}
+
+static AStatus esp_ble_value (AVal uuid, AVal* ret) {
+    const char* u = NULL;
+    const uint8_t* v = NULL;
+    int len = 0;
+    AStatus st = esp_str("ble.get", 1, uuid, &u);
+    if (st == A_OK) st = esp_chk(drv_ble_get(u, &v, &len));
+    if (st == A_OK) a_set(ret, a_str((const char*) v, len));
+    return st;
+}
+
+static AStatus esp_ble_disconnect (AVal conn) {
+    int64_t c = 0;
+    AStatus st = esp_int("ble.disconnect", 1, conn, &c);
+    if (st == A_OK) st = esp_chk(drv_ble_disconnect((int) c));
+    return st;
+}
+
+static void esp_ble_uuids (AVal* ret) {
+    AVal vec = a_tab();
+    ATab* vt = A_TAB_OF(vec);
+    for (int i=0; i<esp_ble_evt.nuuids; i++) {
+        AVal s = a_strz(esp_ble_evt.uuids[i]);
+        a_tab_set(vt, a_int(i), s);
+        a_dec(s);
+    }
+    a_set(ret, vec);
+}
+
+static void esp_ble_quit (void) {
+    (void) drv_ble_stop();
+}
+```
+
+`esp_quit_add(esp_ble_quit);`
+
+val ble = []
+
+;; config: [name="atmos", services=[[uuid, chars=[[uuid, read, write, notify, indicate, value], ...]], ...]]
+func ble.start (config) {
+    `st = esp_ble_start($config);`
+}
+
+func ble.stop () {
+    `st = esp_chk(drv_ble_stop());`
+}
+
+set esp32.radios.ble = func () {
+    ble.stop()
+}
+
+;; options: [name, uuids=[...], data, interval, connectable=true]
+func ble.advertise (options) {
+    `st = esp_ble_adv($options);`
+}
+
+func ble.stop_advertise () {
+    `st = esp_chk(drv_ble_stop_advertise());`
+}
+
+;; value: a string (bytes)
+func ble.set (uuid, value) {
+    `st = esp_ble_set($uuid, $value);`
+}
+
+func ble.get (uuid) {
+    var v = nil
+    `st = esp_ble_value($uuid, &$v);`
+    v
+}
+
+func ble.disconnect (conn) {
+    `st = esp_ble_disconnect($conn);`
+}
+
+func ble.get_mac () {
+    `st = esp_chk(drv_ble_get_mac(esp_ble_mac));`
+    `:string esp_ble_mac`
+}
+
+;; options: [duration, active=true, duplicates=false]
+func ble.scan (options) {
+    `st = esp_ble_scan($options);`
+}
+
+func ble.stop_scan () {
+    `st = esp_chk(drv_ble_stop_scan());`
+}
+
+func ble.stats () {
+    `drv_ble_stats(&esp_ble_st);`
+    [dropped = `:number esp_ble_st.dropped`]
+}
+
+set esp32.drain@(`:number DRV_SRC_BLE`) = func () {
+    `drv_ble_next(&esp_ble_evt);`
+    val time = `:number esp_ble_evt.time_us / A_CLOCK_US`
+    val kind = `:number esp_ble_evt.kind`
+    val conn = `:number esp_ble_evt.conn`
+    ifs {
+        kind == `:number DRV_BLE_CONNECTED` => emit(:ble.connected [
+            conn = conn,
+            addr = `:string esp_ble_evt.addr`,
+            time = time,
+        ])
+        kind == `:number DRV_BLE_DISCONNECTED` => emit(:ble.disconnected [
+            conn   = conn,
+            addr   = `:string esp_ble_evt.addr`,
+            reason = `:number esp_ble_evt.reason`,
+            time   = time,
+        ])
+        kind == `:number DRV_BLE_WRITE` => emit(:ble.write [
+            conn = conn,
+            uuid = `:string drv_ble_chr_uuid(esp_ble_evt.chr)`,
+            data = `:atmos a_str((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
+            time = time,
+        ])
+        kind == `:number DRV_BLE_SUBSCRIBE` => emit(:ble.subscribe [
+            conn     = conn,
+            uuid     = `:string drv_ble_chr_uuid(esp_ble_evt.chr)`,
+            notify   = `:boolean esp_ble_evt.notify`,
+            indicate = `:boolean esp_ble_evt.indicate`,
+            time     = time,
+        ])
+        kind == `:number DRV_BLE_MTU` => emit(:ble.mtu [
+            conn = conn,
+            mtu  = `:number esp_ble_evt.mtu`,
+            time = time,
+        ])
+        kind == `:number DRV_BLE_ADV` => {
+            var uuids = nil
+            `esp_ble_uuids(&$uuids);`
+            val name = `:string esp_ble_evt.name`
+            emit(:ble.adv [
+                addr        = `:string esp_ble_evt.addr`,
+                rssi        = `:number esp_ble_evt.rssi`,
+                name        = if name == "" => nil => name,
+                uuids       = uuids,
+                data        = if `:boolean esp_ble_evt.len > 0`
+                              => `:atmos a_str((const char*) esp_ble_evt.data, esp_ble_evt.len)`
+                              => nil,
+                connectable = `:boolean esp_ble_evt.connectable`,
+                time        = time,
+            ])
+        }
+        kind == `:number DRV_BLE_SCAN_DONE` => emit(:ble.scan [
+            status = `:string esp_ble_evt.status`,
+            time   = time,
+        ])
+    }
+}

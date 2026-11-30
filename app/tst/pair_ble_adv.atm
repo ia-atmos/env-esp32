@@ -1,0 +1,20 @@
+;; Manual test with two boards, BLE advertising: this board is a beacon,
+;; the other runs app/tst/pair_ble_scan.atm and hears it.
+;;
+;; Every second it advertises again, not connectable, with a counter as
+;; its manufacturer data ("n=<count>"), under the name "atmos-beacon".
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_ble_adv.atm build
+;;   idf.py -p /dev/ttyUSB0 flash monitor
+
+include "../../env/ble.atm"
+
+ble.start([name="atmos-beacon"])
+print("BLE beacon atmos-beacon | MAC:", ble.get_mac())
+
+var n = 0
+loop on 1s {
+    set n = n + 1
+    ble.advertise([data=string.format("n=%d", n), connectable=false, interval=100ms])
+    print("advertising n =", n)
+}

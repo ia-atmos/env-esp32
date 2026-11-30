@@ -1,0 +1,88 @@
+;; ble: the GATT server (advertise, connect, MTU, subscribe and notify,
+;; write, read, disconnect by either side), the scanner (advertisements,
+;; the end of a scan, stop_scan), the errors, and the stops (sleep, the end
+;; of the program).
+
+include "../env/ble.atm"
+include "../env/sleep.atm"
+
+val SVC = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+val LED = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+val BTN = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+
+print(:before, catch true { ble.advertise() })
+print(:bad_uuid, catch true { ble.start([services=[[uuid="xyz"]]]) })
+print(:dup, catch true { ble.start([services=[[uuid=SVC, chars=[[uuid=LED], [uuid=LED]]]]]) })
+
+ble.start([
+    name = "atmos-test",
+    services = [
+        [uuid=SVC, chars=[
+            [uuid=LED, write=true],
+            [uuid=BTN, read=true, notify=true, value="0"],
+        ]],
+        [uuid="180f", chars=[
+            [uuid="2a19", read=true, value="d"],
+        ]],
+    ],
+])
+print(:mac, ble.get_mac(), :btn, ble.get(BTN))
+print(:again, catch true { ble.start() })
+print(:unknown, catch true { ble.set("abcd", "1") })
+print(:too_long, catch true { ble.advertise([uuids=[SVC], data="0123456789"]) })
+
+spawn {
+    loop {
+        val e = await :ble
+        ifs {
+            e ?? :ble.connected    => print(:connected, e.conn, e.addr, e.time)
+            e ?? :ble.disconnected => print(:disconnected, e.conn, e.addr, e.reason, e.time)
+            e ?? :ble.mtu          => print(:mtu, e.conn, e.mtu)
+            e ?? :ble.subscribe    => print(:subscribe, e.conn, e.uuid == BTN, e.notify, e.indicate)
+            e ?? :ble.write        => print(:write, e.conn, e.uuid == LED, e.data, e.time)
+            e ?? :ble.adv          => print(:adv, e.addr, e.rssi, e.name, #e.uuids, e.uuids@0, e.data, e.connectable)
+            e ?? :ble.scan         => print(:scan, e.status, e.time)
+        }
+    }
+}
+
+;; the server: two connections, one after the other
+ble.advertise([uuids=[SVC], interval=100ms])
+await :ble.connected
+ble.set(BTN, "1")                               ;; no subscriber yet
+await :ble.subscribe
+ble.set(BTN, "2")                               ;; notifies conn 1
+val w = await :ble.write [uuid=LED]
+print(:led, ble.get(LED), w.data)
+await :ble.disconnected
+ble.advertise([name="other", data="xy", connectable=false])
+await 500ms                                     ;; no connection: not connectable
+ble.advertise()
+val c = await :ble.connected
+ble.disconnect(c.conn)
+await :ble.disconnected [conn=c.conn]
+print(:no_conn, catch true { ble.disconnect(c.conn) })
+
+;; the scanner
+ble.scan([duration=2s])
+print(:busy, catch true { ble.scan() })
+await :ble.scan
+ble.scan([active=false])
+await 300ms
+ble.stop_scan()
+await :ble.scan
+
+;; a light sleep stops BLE: its events come after the wake
+ble.advertise()
+await :ble.connected
+ble.scan()
+sleep.light(1s)
+await 10ms
+print(:after_sleep, catch true { ble.advertise() })
+
+;; started again: the end of the program stops it
+ble.start([services=[[uuid=SVC, chars=[[uuid=BTN, read=true]]]]])
+ble.advertise()
+await :ble.connected
+await 100ms
+print(:end, ble.stats().dropped)

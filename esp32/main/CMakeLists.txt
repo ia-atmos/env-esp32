@@ -40,13 +40,14 @@ idf_component_register(
         "${REPO}/drv/esp32/wifi.c"
         "${REPO}/drv/esp32/prefs.c"
         "${REPO}/drv/esp32/sleep.c"
+        "${REPO}/drv/esp32/ble.c"
     INCLUDE_DIRS
         "${REPO}/drv"
         "${ATMOS_LANG}/rt"
     REQUIRES
         esp_timer esp_rom esp_driver_gpio esp_driver_ledc esp_driver_rmt
         esp_adc nvs_flash esp_wifi esp_event esp_netif
-        app_update bootloader_support spi_flash esp_partition
+        app_update bootloader_support spi_flash esp_partition bt
 )
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
