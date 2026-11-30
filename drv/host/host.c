@@ -34,6 +34,12 @@
 //      <ms> ble adv <addr> <rssi> <connectable> [name=<n>] [uuid=<u>]... [data=<d>]
 //                  an advertisement, heard while scanning (`data=` takes
 //                  the rest of the line)
+//      0 ble peer <addr> <service> <char> <props> [value]
+//                  a peripheral that ble.connect reaches, one line for each
+//                  characteristic; props: letters of r(ead), w(rite),
+//                  n(otify), i(ndicate); a connect to another address fails
+//                  after its timeout
+//      <ms> ble notify <addr> <uuid> <data>       a peer notifies (if subscribed)
 //      0 sleep cause <name>                        simulated boot wakeup cause
 //      0 sleep reset <reason>                      simulated reset reason
 //      0 sleep wakeup_pin <pin>                    simulated ext1 wakeup pin
@@ -441,6 +447,8 @@ static void wifi_scan_end (const char* status) {
 static drv_ble_evt_t Q_BLE[BLE_QUEUE_LEN];
 static int Q_BLE_HEAD = 0, Q_BLE_N = 0;
 static void ble_fire (const pending_t* p);
+static bool ble_peer_add (const char* addr, const char* svc, const char* chr,
+                          const char* props, const char* value);
 
 static void pending_fire (pending_t p) {
     switch (p.kind) {
@@ -870,6 +878,25 @@ static void script_read (void) {
                 if (sscanf(args, "%d %36s", &e->conn, u) != 2) {
                     script_fail(path, n, line);
                 }
+            } else if (!strcmp(sub, "peer")) {
+                char addr[18], svc[DRV_BLE_UUID_MAX], chr[DRV_BLE_UUID_MAX], props[8];
+                int off = 0;
+                if (ms != 0 || sscanf(args, "%17s %36s %36s %7s %n", addr, svc, chr, props, &off) < 4
+                    || !ble_peer_add(addr, svc, chr, props, args + off)) {
+                    script_fail(path, n, line);
+                }
+                continue;
+            } else if (!strcmp(sub, "notify")) {
+                int off = 0;
+                e->kind = DRV_BLE_CLIENT_NOTIFY;
+                if (sscanf(args, "%17s %36s %n", e->addr, e->uuid, &off) < 2) {
+                    script_fail(path, n, line);
+                }
+                e->len = (int) strlen(args + off);
+                if (e->len > DRV_BLE_VAL_MAX) {
+                    script_fail(path, n, line);
+                }
+                memcpy(e->data, args + off, e->len);
             } else if (!strcmp(sub, "adv")) {
                 int cn, off = 0;
                 e->kind = DRV_BLE_ADV;
@@ -1631,6 +1658,8 @@ bool drv_wifi_next (drv_wifi_evt_t* evt) {
 
 #define HOST_BLE_MAC "24:0a:c4:00:00:03"
 #define HCI_LOCAL    0x16           // connection terminated by the local host
+#define HCI_FAILED   0x3e           // connection failed to be established
+static char BLE_CONNECT_ADDR[18];
 
 typedef struct {
     char    uuid[DRV_BLE_UUID_MAX];
@@ -1644,7 +1673,32 @@ typedef struct {
     int     conn;
     char    addr[18];
     uint8_t sub[DRV_BLE_CHR_MAX];   // 1: notify, 2: indicate
+    bool    central;                // the role of the board
+    int     peer;                   // central: in BLE_PEERS
+    bool    psub[DRV_BLE_PEER_CHR_MAX];
 } host_conn_t;
+
+// a peripheral of the script, for ble.connect
+#define HOST_PEERS 4
+typedef struct {
+    char addr[18];
+    int  nsvcs;
+    char svcs[DRV_BLE_PEER_SVC_MAX][DRV_BLE_UUID_MAX];
+    int  nchrs;
+    struct {
+        char    uuid[DRV_BLE_UUID_MAX];
+        int     flags;
+        int     svc;
+        uint8_t val[DRV_BLE_VAL_MAX];
+        int     len;
+    } chrs[DRV_BLE_PEER_CHR_MAX];
+} host_peer_t;
+
+static host_peer_t BLE_PEERS[HOST_PEERS];
+static int  BLE_NPEERS = 0;
+static bool BLE_CONNECTING = false;
+static int  BLE_CONN_GEN = 0;       // of the attempts of ble.connect
+static int  BLE_NEXT_CONN = 100;    // the handles of connections as a central
 
 static bool BLE_ON = false;
 static bool BLE_ADV = false, BLE_ADV_CONN = false;
@@ -1704,6 +1758,61 @@ static int ble_chr_find (const char* uuid) {
     return -1;
 }
 
+static int ble_peer_find (const char* addr) {
+    for (int i=0; i<BLE_NPEERS; i++) {
+        if (!strcasecmp(BLE_PEERS[i].addr, addr)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static bool ble_peer_add (const char* addr, const char* svc, const char* chr,
+                          const char* props, const char* value) {
+    int k = ble_peer_find(addr);
+    if (k < 0) {
+        if (BLE_NPEERS == HOST_PEERS) {
+            return false;
+        }
+        k = BLE_NPEERS++;
+        memset(&BLE_PEERS[k], 0, sizeof(BLE_PEERS[k]));
+        snprintf(BLE_PEERS[k].addr, 18, "%s", addr);
+    }
+    host_peer_t* pr = &BLE_PEERS[k];
+    if (ble_uuid_size(svc)==0 || ble_uuid_size(chr)==0 || pr->nchrs==DRV_BLE_PEER_CHR_MAX
+        || strlen(value) > DRV_BLE_VAL_MAX) {
+        return false;
+    }
+    int sv = -1;
+    for (int i=0; i<pr->nsvcs; i++) {
+        if (!strcasecmp(pr->svcs[i], svc)) sv = i;
+    }
+    if (sv < 0) {
+        if (pr->nsvcs == DRV_BLE_PEER_SVC_MAX) {
+            return false;
+        }
+        sv = pr->nsvcs++;
+        strcpy(pr->svcs[sv], svc);
+    }
+    int f = 0;
+    for (const char* c=props; *c; c++) {
+        switch (*c) {
+            case 'r': f |= DRV_BLE_F_READ;     break;
+            case 'w': f |= DRV_BLE_F_WRITE;    break;
+            case 'n': f |= DRV_BLE_F_NOTIFY;   break;
+            case 'i': f |= DRV_BLE_F_INDICATE; break;
+            default:  return false;
+        }
+    }
+    int c = pr->nchrs++;
+    strcpy(pr->chrs[c].uuid, chr);
+    pr->chrs[c].flags = f;
+    pr->chrs[c].svc = sv;
+    pr->chrs[c].len = (int) strlen(value);
+    memcpy(pr->chrs[c].val, value, pr->chrs[c].len);
+    return true;
+}
+
 static host_conn_t* ble_conn_find (int conn) {
     for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
         if (BLE_CONNS[i].used && BLE_CONNS[i].conn==conn) {
@@ -1725,6 +1834,29 @@ static void ble_fire (const pending_t* p) {
           ? ble_chr_find(e.uuids[0]) : -1;
     switch (e.kind) {
         case DRV_BLE_CONNECTED:
+            if (e.central) {            // the attempt of ble.connect succeeds
+                if (!BLE_CONNECTING || p->b!=BLE_CONN_GEN) {
+                    return;
+                }
+                BLE_CONNECTING = false;
+                for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+                    if (!BLE_CONNS[i].used) {
+                        memset(&BLE_CONNS[i], 0, sizeof(BLE_CONNS[i]));
+                        BLE_CONNS[i].used = true;
+                        BLE_CONNS[i].conn = e.conn;
+                        BLE_CONNS[i].central = true;
+                        BLE_CONNS[i].peer = ble_peer_find(e.addr);
+                        strcpy(BLE_CONNS[i].addr, e.addr);
+                        ble_q_put(&e, false);
+                        return;
+                    }
+                }
+                e.kind = DRV_BLE_DISCONNECTED;      // no slot left
+                e.conn = -1;
+                e.reason = HCI_FAILED;
+                ble_q_put(&e, false);
+                return;
+            }
             if (!BLE_ADV || !BLE_ADV_CONN || c!=NULL) {
                 return;                 // nothing to connect to
             }
@@ -1741,12 +1873,49 @@ static void ble_fire (const pending_t* p) {
             }
             return;
         case DRV_BLE_DISCONNECTED:
+            if (e.conn == -1) {         // the attempt of ble.connect fails
+                if (!BLE_CONNECTING || p->b!=BLE_CONN_GEN) {
+                    return;
+                }
+                BLE_CONNECTING = false;
+                break;
+            }
             if (c == NULL) {
                 return;
             }
             strcpy(e.addr, c->addr);
+            e.central = c->central;
             c->used = false;
             break;
+        case DRV_BLE_CLIENT_READ:       // the results of the requests, in order
+        case DRV_BLE_CLIENT_WRITE:
+        case DRV_BLE_CLIENT_SUBSCRIBE:
+            if (c == NULL) {
+                return;                 // disconnected before
+            }
+            break;
+        case DRV_BLE_CLIENT_NOTIFY: {   // a peer of the script notifies
+            int pk = ble_peer_find(e.addr);
+            if (pk < 0) {
+                return;
+            }
+            host_peer_t* pr = &BLE_PEERS[pk];
+            for (int j=0; j<pr->nchrs; j++) {
+                if (!strcasecmp(pr->chrs[j].uuid, e.uuid)) {
+                    memcpy(pr->chrs[j].val, e.data, e.len);
+                    pr->chrs[j].len = e.len;
+                    for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+                        host_conn_t* hc = &BLE_CONNS[i];
+                        if (hc->used && hc->central && hc->peer==pk && hc->psub[j]) {
+                            e.conn = hc->conn;
+                            e.indicate = !(pr->chrs[j].flags & DRV_BLE_F_NOTIFY);
+                            ble_q_put(&e, false);
+                        }
+                    }
+                }
+            }
+            return;
+        }
         case DRV_BLE_WRITE:
             if (c==NULL || k<0 || !(BLE_CHR[k].flags & DRV_BLE_F_WRITE)) {
                 return;                 // the stack rejects it
@@ -1864,11 +2033,20 @@ const char* drv_ble_stop (void) {
     for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
         if (BLE_CONNS[i].used) {
             drv_ble_evt_t e = { .kind=DRV_BLE_DISCONNECTED, .time_us=NOW,
-                                .conn=BLE_CONNS[i].conn, .reason=HCI_LOCAL };
+                                .conn=BLE_CONNS[i].conn, .reason=HCI_LOCAL,
+                                .central=BLE_CONNS[i].central };
             strcpy(e.addr, BLE_CONNS[i].addr);
             ble_q_put(&e, true);
             BLE_CONNS[i].used = false;
         }
+    }
+    if (BLE_CONNECTING) {
+        drv_ble_evt_t e = { .kind=DRV_BLE_DISCONNECTED, .time_us=NOW, .conn=-1,
+                            .reason=HCI_LOCAL, .central=true };
+        strcpy(e.addr, BLE_CONNECT_ADDR);
+        ble_q_put(&e, true);
+        BLE_CONNECTING = false;
+        BLE_CONN_GEN++;
     }
     if (BLE_SCANNING) {
         drv_ble_evt_t e = { .kind=DRV_BLE_SCAN_DONE, .time_us=NOW, .status="stopped" };
@@ -2004,6 +2182,149 @@ const char* drv_ble_stop_scan (void) {
         ble_q_put(&e, true);
         BLE_SCANNING = false;
         BLE_SCAN_GEN++;
+    }
+    return NULL;
+}
+
+const char* drv_ble_connect (const char* addr, const drv_ble_connect_opts_t* o) {
+    if (!BLE_ON) {
+        return ble_not_started("ble.connect");
+    }
+    if (!valid_mac(addr)) {
+        return drv_errf("ble.connect : invalid address '%s'", addr);
+    }
+    if (BLE_CONNECTING) {
+        return drv_errf("ble.connect : a connection is in progress");
+    }
+    if (BLE_SCANNING) {
+        (void) drv_ble_stop_scan();
+    }
+    trace("ble.connect %s", addr);
+    BLE_CONNECTING = true;
+    BLE_CONN_GEN++;
+    snprintf(BLE_CONNECT_ADDR, 18, "%s", addr);
+    int64_t to = (o->timeout_us > 0) ? o->timeout_us : 5000000;
+    bool known = ble_peer_find(addr) >= 0;
+    pending_t p = { .at = NOW + (known ? 30000 : to), .kind=P_BLE, .b=BLE_CONN_GEN };
+    p.ble.kind = known ? DRV_BLE_CONNECTED : DRV_BLE_DISCONNECTED;
+    p.ble.conn = known ? BLE_NEXT_CONN++ : -1;
+    p.ble.central = true;
+    p.ble.reason = HCI_FAILED;
+    snprintf(p.ble.addr, 18, "%s", addr);
+    pending_add(p);
+    return NULL;
+}
+
+// The characteristic `uuid` of the peer of a connection as a central.
+static const char* ble_peer_chr (const char* fn, int conn, const char* uuid,
+                                 host_conn_t** out, int* k) {
+    if (!BLE_ON) {
+        return ble_not_started(fn);
+    }
+    if (ble_uuid_size(uuid) == 0) {
+        return drv_errf("%s : invalid UUID '%s'", fn, uuid);
+    }
+    host_conn_t* c = ble_conn_find(conn);
+    if (c==NULL || !c->central) {
+        return drv_errf("%s : no connection %d to a peripheral", fn, conn);
+    }
+    host_peer_t* pr = &BLE_PEERS[c->peer];
+    for (int i=0; i<pr->nchrs; i++) {
+        if (!strcasecmp(pr->chrs[i].uuid, uuid)) {
+            *out = c;
+            *k = i;
+            return NULL;
+        }
+    }
+    return drv_errf("%s : the peer has no characteristic '%s'", fn, uuid);
+}
+
+static void ble_result (int conn, drv_ble_kind_t kind, const char* uuid, bool on,
+                        const uint8_t* v, int len) {
+    pending_t p = { .at=NOW, .kind=P_BLE };     // as the board: the result comes after
+    p.ble.kind = kind;
+    p.ble.conn = conn;
+    p.ble.status = "success";
+    p.ble.notify = on;
+    snprintf(p.ble.uuid, DRV_BLE_UUID_MAX, "%s", uuid);
+    if (len > 0) {
+        memcpy(p.ble.data, v, len);
+    }
+    p.ble.len = len;
+    pending_add(p);
+}
+
+const char* drv_ble_read (int conn, const char* uuid) {
+    host_conn_t* c;
+    int k;
+    const char* err = ble_peer_chr("ble.read", conn, uuid, &c, &k);
+    if (err != NULL) {
+        return err;
+    }
+    host_peer_t* pr = &BLE_PEERS[c->peer];
+    if (!(pr->chrs[k].flags & DRV_BLE_F_READ)) {
+        return drv_errf("ble.read : '%s' is not readable", uuid);
+    }
+    trace("ble.read %d %s", conn, uuid);
+    ble_result(conn, DRV_BLE_CLIENT_READ, pr->chrs[k].uuid, false, pr->chrs[k].val, pr->chrs[k].len);
+    return NULL;
+}
+
+const char* drv_ble_write (int conn, const char* uuid, const uint8_t* v, int len, bool response) {
+    host_conn_t* c;
+    int k;
+    const char* err = ble_peer_chr("ble.write", conn, uuid, &c, &k);
+    if (err != NULL) {
+        return err;
+    }
+    if (len > DRV_BLE_VAL_MAX) {
+        return drv_errf("ble.write : value longer than %d bytes", DRV_BLE_VAL_MAX);
+    }
+    host_peer_t* pr = &BLE_PEERS[c->peer];
+    if (!(pr->chrs[k].flags & DRV_BLE_F_WRITE)) {
+        return drv_errf("ble.write : '%s' is not writable", uuid);
+    }
+    trace("ble.write %d %s %.*s%s", conn, uuid, len, (const char*) v, response ? "" : " (no response)");
+    memcpy(pr->chrs[k].val, v, len);
+    pr->chrs[k].len = len;
+    ble_result(conn, DRV_BLE_CLIENT_WRITE, pr->chrs[k].uuid, false, NULL, 0);
+    return NULL;
+}
+
+const char* drv_ble_subscribe (int conn, const char* uuid, bool on) {
+    const char* fn = on ? "ble.subscribe" : "ble.unsubscribe";
+    host_conn_t* c;
+    int k;
+    const char* err = ble_peer_chr(fn, conn, uuid, &c, &k);
+    if (err != NULL) {
+        return err;
+    }
+    host_peer_t* pr = &BLE_PEERS[c->peer];
+    if (!(pr->chrs[k].flags & (DRV_BLE_F_NOTIFY|DRV_BLE_F_INDICATE))) {
+        return drv_errf("%s : '%s' does not notify", fn, uuid);
+    }
+    trace("%s %d %s", fn, conn, uuid);
+    c->psub[k] = on;
+    ble_result(conn, DRV_BLE_CLIENT_SUBSCRIBE, pr->chrs[k].uuid, on, NULL, 0);
+    return NULL;
+}
+
+const char* drv_ble_services (int conn, drv_ble_peer_t* out) {
+    if (!BLE_ON) {
+        return ble_not_started("ble.services");
+    }
+    host_conn_t* c = ble_conn_find(conn);
+    if (c==NULL || !c->central) {
+        return drv_errf("ble.services : no connection %d to a peripheral", conn);
+    }
+    host_peer_t* pr = &BLE_PEERS[c->peer];
+    out->nsvcs = pr->nsvcs;
+    memcpy(out->svcs, pr->svcs, sizeof(pr->svcs));
+    out->nchrs = pr->nchrs;
+    for (int i=0; i<pr->nchrs; i++) {
+        strcpy(out->chrs[i].uuid, pr->chrs[i].uuid);
+        out->chrs[i].flags = pr->chrs[i].flags;
+        out->chrs[i].svc = pr->chrs[i].svc;
     }
     return NULL;
 }

@@ -67,6 +67,7 @@ Conventions of every module:
   * [`ble.advertise`](#bleadvertise), [`ble.stop_advertise`](#blestop_advertise)
   * [`ble.set` / `ble.get`](#bleset--bleget), [`ble.disconnect`](#bledisconnect), [`ble.get_mac`](#bleget_mac)
   * [`ble.scan`](#blescan), [`ble.stop_scan`](#blestop_scan), [`ble.stats`](#blestats)
+  * [`ble.connect`](#bleconnect), [`ble.services`](#bleservices), [`ble.read`](#bleread), [`ble.write`](#blewrite), [`ble.subscribe` / `ble.unsubscribe`](#blesubscribe--bleunsubscribe)
 * **[9. debug](#9-debug)**: [`debug.meminfo`](#debugmeminfo), [`debug.Mem`](#debugmem), [`debug.Fps`](#debugfps)
 * **[10. Events](#10-events)**
   * [`:gpio.change`](#gpiochange), [`:gpio.pwm_fade_end`](#gpiopwm_fade_end)
@@ -545,9 +546,11 @@ A `get_*` of an absent key gives its `default` (or `nil`).
 
 `include "../env/ble.atm"`: BLE (NimBLE), with the board as a peripheral
 (a GATT server that a phone or another device connects to), advertising,
-and scanning. The board as a central (connecting to a peripheral) is not
-done yet. Including it links the BLE stack; a program that does not
-include it gets the memory of the Bluetooth controller back at boot.
+scanning, and the board as a central (it connects to a peripheral, and
+reads, writes and subscribes to its characteristics: a GATT client). Up
+to 3 connections at once, of both roles. Including it links the BLE
+stack; a program that does not include it gets the memory of the
+Bluetooth controller back at boot.
 
 BLE has its own controller: `ble.stop` does not touch Wi-Fi or ESP-NOW,
 nor do they touch BLE, but they share the antenna, and ESP-NOW loses
@@ -645,6 +648,62 @@ watching :ble.scan {
 ### `ble.stop_scan`
 Ends the scan: **[`:ble.scan [status="stopped"]`](#ble)**.
 * **Syntax:** `ble.stop_scan()`
+
+### `ble.connect`
+Connects to a peripheral, as a central, and discovers its services: then
+**[`:ble.connected [role="central"]`](#ble)**. If it fails (no answer in
+`timeout`, or the discovery failed),
+**[`:ble.disconnected [conn=nil, reason=0x3e]`](#ble)**. A scan in
+progress stops first (**[`:ble.scan [status="stopped"]`](#ble)**). One
+attempt at a time.
+* **Syntax:** `ble.connect(addr [, options])`
+* **Arguments:**
+  * `addr`: `string`, as the `addr` of **[`:ble.adv`](#ble)**.
+  * `options.timeout`: a clock duration (default `5s`).
+  * `options.random`: `boolean`, a random address (default: as heard in a
+    scan, else public).
+
+```atmos
+ble.scan()
+val a = await :ble.adv [name="atmos-led"]
+ble.connect(a.addr)
+val c = await :ble.connected [addr=a.addr]
+```
+
+### `ble.services`
+What `ble.connect` discovered on the peer, in the shape of the
+`services` of `ble.start` (at most 8 services and 24 characteristics).
+* **Syntax:** `ble.services(conn)`
+* **Returns:** `[[uuid, chars=[[uuid, read, write, notify, indicate], ...]], ...]`.
+
+### `ble.read`
+Reads a characteristic of the peer: **[`:ble.client.read`](#ble)**
+gives the value (at most MTU−1 bytes).
+* **Syntax:** `ble.read(conn, uuid)`
+
+### `ble.write`
+Writes a characteristic of the peer: **[`:ble.client.write`](#ble)**
+gives the result.
+* **Syntax:** `ble.write(conn, uuid, data [, response])`
+* **Arguments:**
+  * `response`: `boolean` (default `true`): the peer confirms the write;
+    `false` sends it at once, with no confirmation ("write without
+    response", if the characteristic allows it), and the result only says
+    that it was sent.
+
+### `ble.subscribe` / `ble.unsubscribe`
+Turns the notifications (or indications) of a characteristic of the
+peer on or off: **[`:ble.client.subscribe`](#ble)** gives the result,
+then each notification is a **[`:ble.client.notify`](#ble)**.
+* **Syntax:** `ble.subscribe(conn, uuid)`, `ble.unsubscribe(conn, uuid)`
+
+The requests on a connection run one at a time, in the order they were
+made (BLE allows one in course): a program may make several, and await
+their results in order; at most 4 wait. A characteristic that the peer
+does not have, or that does not allow the request (as a read of one that
+is not readable), raises an error at once. The UUID of a result is the
+peer's, in lowercase. When the connection ends, the requests waiting
+give no result: watch `:ble.disconnected`.
 
 ### `ble.stats`
 * **Syntax:** `ble.stats()`
@@ -786,10 +845,13 @@ loop {
 ### `:ble.*`
 All are subtags of `:ble`:
 
-* **`:ble.connected [conn, addr, time]`**: a central connected; `conn` names the connection.
-* **`:ble.disconnected [conn, addr, reason, time]`**: it ended; `reason`
-  is the HCI code (`0x13`: by the other side, `0x16`: by this board, as
-  `ble.stop` and `ble.disconnect`, `0x08`: a timeout).
+* **`:ble.connected [conn, addr, role, time]`**: a connection began;
+  `conn` names it, and `role` is the role of the board: `"peripheral"`
+  (a central connected to it) or `"central"` (`ble.connect`).
+* **`:ble.disconnected [conn, addr, role, reason, time]`**: it ended;
+  `reason` is the HCI code (`0x13`: by the other side, `0x16`: by this
+  board, as `ble.stop` and `ble.disconnect`, `0x08`: a timeout, `0x3e`:
+  `ble.connect` failed, with `conn` `nil`).
 * **`:ble.write [conn, uuid, data, time]`**: a client wrote a characteristic (the value is already set).
 * **`:ble.subscribe [conn, uuid, notify, indicate, time]`**: a client turned notifications or indications on or off.
 * **`:ble.mtu [conn, mtu, time]`**: the MTU of the connection was negotiated.
@@ -797,7 +859,19 @@ All are subtags of `:ble`:
   advertisement was heard: `name` and `data` (the manufacturer data) are
   `nil` if absent, `uuids` a vector (maybe empty).
 * **`:ble.scan [status, time]`**: a scan ended: `"done"` (its duration
-  passed), `"stopped"` (`ble.stop_scan`, `ble.stop` or a sleep) or `"fail"`.
+  passed), `"stopped"` (`ble.stop_scan`, `ble.connect`, `ble.stop` or a
+  sleep) or `"fail"`.
+* **`:ble.client.read [conn, uuid, data, status, time]`**: the result of
+  `ble.read`; `status` is `"success"` or `"fail"`.
+* **`:ble.client.write [conn, uuid, status, time]`**: the result of `ble.write`.
+* **`:ble.client.subscribe [conn, uuid, on, status, time]`**: the result
+  of `ble.subscribe` (`on=true`) or `ble.unsubscribe`.
+* **`:ble.client.notify [conn, uuid, data, indication, time]`**: a
+  notification (or an indication) of the peer.
+
+The `:ble.client` events are about the board as a central: `:ble.write`
+is a client writing to the board, `:ble.client.write` the board writing
+to a peer.
 
 ```atmos
 loop {

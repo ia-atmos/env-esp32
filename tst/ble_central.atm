@@ -1,0 +1,76 @@
+;; ble_central: the board as a central (a GATT client): a connect that
+;; fails, a connect that stops a scan, the services discovered, read,
+;; write, subscribe and the notifications, requests one after the other
+;; with no await between them (results in order), the errors, the peer
+;; that disconnects, and ble.stop (an attempt in course, a connection).
+
+include "../env/ble.atm"
+
+val PEER = "aa:bb:cc:dd:ee:10"
+val SVC  = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
+val LED  = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+val BTN  = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+
+print(:before, catch true { ble.connect(PEER) })
+ble.start()
+
+spawn {
+    loop {
+        val e = await :ble
+        ifs {
+            e ?? :ble.connected        => print(:connected, e.conn, e.addr, e.role, e.time)
+            e ?? :ble.disconnected     => print(:disconnected, e.conn, e.addr, e.role, e.reason, e.time)
+            e ?? :ble.scan             => print(:scan, e.status)
+            e ?? :ble.client.read      => print(:read, e.conn, e.uuid, e.data, e.status)
+            e ?? :ble.client.write     => print(:write, e.conn, e.uuid == LED, e.status)
+            e ?? :ble.client.subscribe => print(:subscribe, e.conn, e.uuid == BTN, e.on, e.status)
+            e ?? :ble.client.notify    => print(:notify, e.conn, e.uuid == BTN, e.data, e.indication, e.time)
+        }
+    }
+}
+
+;; nobody at that address: fails after the timeout
+ble.connect("11:22:33:44:55:66", [timeout=1s])
+print(:busy, catch true { ble.connect(PEER) })
+await :ble.disconnected
+
+;; a scan in course stops; the connection comes after the discovery
+ble.scan()
+ble.connect(PEER)
+val c = await :ble.connected
+loop _, s in ble.services(c.conn) {
+    print(:service, s.uuid, #s.chars)
+    loop _, ch in s.chars {
+        print(:char, ch.uuid, ch.read, ch.write, ch.notify, ch.indicate)
+    }
+}
+
+print(:unknown,  catch true { ble.read(c.conn, "abcd") })
+print(:no_read,  catch true { ble.read(c.conn, LED) })
+print(:no_notif, catch true { ble.subscribe(c.conn, LED) })
+print(:no_conn,  catch true { ble.read(7, BTN) })
+
+;; three requests at once: the results in order
+ble.read(c.conn, "2a19")
+ble.write(c.conn, LED, "1")
+ble.read(c.conn, BTN)
+await :ble.client.read [uuid=BTN]
+
+ble.subscribe(c.conn, BTN)
+await :ble.client.subscribe
+await :ble.client.notify
+ble.unsubscribe(c.conn, BTN)
+await :ble.client.subscribe [on=false]
+await :ble.disconnected [conn=c.conn]           ;; the peer leaves
+
+;; ble.stop: an attempt in course, then a connection
+ble.connect("11:22:33:44:55:77")
+await 100ms
+ble.stop()
+await 10ms
+ble.start()
+ble.connect(PEER)
+await :ble.connected
+ble.stop()
+await 10ms
+print(:end)

@@ -68,7 +68,7 @@ links the Wi-Fi stack, and its image is about 980 KB.
 | `wifi` | `connect(ssid [,password [,options]])`, `disconnect`, `stop`, `scan([options])`, `start_ap(ssid [,password [,options]])`, `stop_ap`, `status`, `info`, `get_mac`, `get_channel` | `:wifi.connected [ssid,bssid,channel,time]`, `:wifi.disconnected [ssid,bssid,reason,time]`, `:wifi.got_ip [ip,netmask,gateway,changed,time]`, `:wifi.lost_ip [time]`, `:wifi.scan [aps,status,time]`, `:wifi.ap.connected [mac,aid,time]`, `:wifi.ap.disconnected [mac,aid,reason,time]`, `:wifi.ap.sta_ip [mac,ip,time]` |
 | `preferences` | `open`/`begin`, `close`, `commit`, `put_int`, `get_int`, `put_bool`, `get_bool`, `put_string`, `get_string`, `is_key`, `remove`, `clear` | |
 | `sleep` | `deep(duration\|options)`, `light(duration\|options)`, `cause`, `causes`, `wakeup_pins`, `reset_reason`, `rtc_put_int`/`rtc_get_int`, `rtc_put_bool`/`rtc_get_bool`, `rtc_put_string`/`rtc_get_string`, `rtc_is_key`, `rtc_remove`, `rtc_clear` | `:sleep.before [mode,duration,time]`, `:sleep.wake [cause,causes,pins,slept,time]` |
-| `ble` | `start([config])`, `stop`, `advertise([options])`, `stop_advertise`, `set`, `get`, `disconnect`, `get_mac`, `scan([options])`, `stop_scan`, `stats` | `:ble.connected [conn,addr,time]`, `:ble.disconnected [conn,addr,reason,time]`, `:ble.write [conn,uuid,data,time]`, `:ble.subscribe [conn,uuid,notify,indicate,time]`, `:ble.mtu [conn,mtu,time]`, `:ble.adv [addr,rssi,name,uuids,data,connectable,time]`, `:ble.scan [status,time]` |
+| `ble` | `start([config])`, `stop`, `advertise([options])`, `stop_advertise`, `set`, `get`, `disconnect`, `get_mac`, `scan([options])`, `stop_scan`, `stats`, `connect(addr [,options])`, `services`, `read`, `write`, `subscribe`, `unsubscribe` | `:ble.connected [conn,addr,role,time]`, `:ble.disconnected [conn,addr,role,reason,time]`, `:ble.write [conn,uuid,data,time]`, `:ble.subscribe [conn,uuid,notify,indicate,time]`, `:ble.mtu [conn,mtu,time]`, `:ble.adv [addr,rssi,name,uuids,data,connectable,time]`, `:ble.scan [status,time]`, `:ble.client.read [conn,uuid,data,status,time]`, `:ble.client.write [conn,uuid,status,time]`, `:ble.client.subscribe [conn,uuid,on,status,time]`, `:ble.client.notify [conn,uuid,data,indication,time]` |
 | `debug` | `meminfo` (heap, stack, static RAM, flash), tasks `Mem([period])` (prints RAM, heap, stack and flash, used of total, at each period: a duration or an event, 1s by default) and `Fps([period])` | |
 
 The arguments, the results and the events are in [api.md](api.md). An invalid
@@ -129,8 +129,10 @@ Manual board test programs are provided in `app/tst/`:
 ### BLE (`env/ble.atm`)
 
 `ble` makes the board a BLE peripheral (a GATT server, declared once in
-`ble.start`), advertises, and scans; the board as a central is not done
-yet (`.claude/plans/261130-ble.md`, phase 3). The values of the
+`ble.start`), advertises, scans, and connects to peripherals as a
+central (a GATT client: `ble.connect` discovers the services of the
+peer before `:ble.connected`; reads, writes and subscriptions run one at
+a time per connection, in order). The values of the
 characteristics live in the driver (`drv/esp32/ble.c`, over NimBLE): the
 host of NimBLE answers the reads of a client in its own task, at once,
 which the program, between its steps, could not; writes, subscriptions
@@ -138,14 +140,16 @@ and connections come as events. As every module, `ble.stop` tells the
 program of all it ends, and sleep and the end of the program call it.
 
 The build has Bluetooth on (`esp32/sdkconfig.defaults`: NimBLE, BLE only,
-no pairing, no central); a program that does not include `env/ble.atm`
+no pairing); a program that does not include `env/ble.atm`
 does not link it, and `drv/esp32/main.c` gives the memory reserved for the
 controller back to the heap at boot. An `esp32/sdkconfig` made before
 BLE has Bluetooth off: delete it once, so that the defaults apply.
 
 Manual board test programs: `app/tst/ble_peripheral.atm` (with a phone
 app such as nRF Connect), and, with two boards,
-`app/tst/pair_ble_adv.atm` and `app/tst/pair_ble_scan.atm`.
+`app/tst/pair_ble_adv.atm` and `app/tst/pair_ble_scan.atm` (advertise
+and scan), `app/tst/ble_peripheral.atm` and `app/tst/pair_ble_central.atm`
+(connect).
 
 ### Sleep (`env/sleep.atm`)
 
@@ -263,6 +267,8 @@ line per input:
 250   ble subscribe 1 6e400003-b5a3-f393-e0a9-e50e24dcca9e 1 0
 400   ble disconnect 1 0x13                             # it leaves
 1500  ble adv 11:22:33:44:55:66 -60 1 name=thermo data=T21   # heard by a scan
+0     ble peer aa:bb:cc:dd:ee:10 180f 2a19 rn d         # a peripheral for ble.connect
+1500  ble notify aa:bb:cc:dd:ee:10 2a19 c               # it notifies
 0     sleep reset deepsleep                             # boot reset reason
 0     sleep cause ext1                                  # boot wakeup cause
 0     sleep wakeup_pin 32                               # ext1 wakeup pin

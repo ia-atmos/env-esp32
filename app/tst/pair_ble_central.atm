@@ -1,0 +1,72 @@
+;; Manual test with two boards, BLE connection: this board is the central,
+;; the other runs app/tst/ble_peripheral.atm ("atmos-led").
+;;
+;; It scans for "atmos-led", connects (the scan stops), prints the
+;; services that it discovered, subscribes to BTN and COUNT, and toggles
+;; the LED of the other board every second, printing each notification
+;; and the result of each write. Disconnected (power the other board off
+;; and on), it looks for it again.
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_ble_central.atm build
+;;   idf.py -p /dev/ttyUSB1 flash monitor
+
+include "../../env/ble.atm"
+
+val LED   = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
+val BTN   = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
+val COUNT = "6e400004-b5a3-f393-e0a9-e50e24dcca9e"
+
+ble.start()
+print("BLE central | MAC:", ble.get_mac())
+
+loop {
+    print("looking for atmos-led")
+    ble.scan()
+    val a = await :ble.adv [name="atmos-led"]
+    print("found", a.addr, "rssi", a.rssi, "- connecting")
+    ble.connect(a.addr)
+
+    var e = nil
+    loop {
+        set e = await :ble
+        until (e ?? :ble.connected) || (e ?? :ble.disconnected)
+    }
+
+    if e ?? :ble.disconnected {
+        print("failed to connect, reason", e.reason)
+    } else {
+        val c = e
+        print("connected", c.addr, "conn", c.conn)
+        loop _, s in ble.services(c.conn) {
+            print("  service", s.uuid)
+            loop _, ch in s.chars {
+                print("    char", ch.uuid, "read", ch.read, "write", ch.write, "notify", ch.notify)
+            }
+        }
+        ble.subscribe(c.conn, BTN)
+        ble.subscribe(c.conn, COUNT)
+
+        val d = watching :ble.disconnected [conn=c.conn] {
+            par {
+                loop {
+                    val n = await :ble.client.notify [conn=c.conn]
+                    print(if n.uuid == BTN => "BTN" => "COUNT", n.data)
+                }
+            } with {
+                loop {
+                    val r = await :ble.client.write [conn=c.conn]
+                    if r.status != "success" {
+                        print("write failed")
+                    }
+                }
+            } with {
+                var lit = false
+                loop on 1s {
+                    set lit = if lit => false => true
+                    ble.write(c.conn, LED, if lit => "1" => "0")
+                }
+            }
+        }
+        print("disconnected, reason", d.reason)
+    }
+}

@@ -1,16 +1,22 @@
-;; BLE: a GATT server (the board as a peripheral), advertising, and
-;; scanning (NimBLE). The central (the board connects to a peripheral)
-;; is not done yet (.claude/plans/261130-ble.md, phase 3).
+;; BLE (NimBLE): the board as a peripheral (a GATT server), advertising,
+;; scanning, and the board as a central (a GATT client of a peripheral).
 ;;
 ;; Events:
-;;      :ble.connected    [conn, addr, time]            a central connected
-;;      :ble.disconnected [conn, addr, reason, time]    a connection ended
+;;      :ble.connected    [conn, addr, role, time]      a connection began
+;;      :ble.disconnected [conn, addr, role, reason, time]
+;;                                                      it ended (conn: nil if
+;;                                                      ble.connect failed)
 ;;      :ble.write        [conn, uuid, data, time]      a client wrote a characteristic
 ;;      :ble.subscribe    [conn, uuid, notify, indicate, time]
 ;;      :ble.mtu          [conn, mtu, time]
 ;;      :ble.adv          [addr, rssi, name, uuids, data, connectable, time]
 ;;      :ble.scan         [status, time]                a scan ended:
 ;;                                                      "done", "stopped" or "fail"
+;;   as a central (`role` is the role of the board: "central" or "peripheral"):
+;;      :ble.client.read      [conn, uuid, data, status, time]
+;;      :ble.client.write     [conn, uuid, status, time]
+;;      :ble.client.subscribe [conn, uuid, on, status, time]
+;;      :ble.client.notify    [conn, uuid, data, indication, time]
 ;;
 ;; A characteristic is named by its UUID, as declared in ble.start. Its
 ;; value lives in the driver: a read of a client gets the last ble.set (or
@@ -224,6 +230,106 @@ static void esp_ble_uuids (AVal* ret) {
     a_set(ret, vec);
 }
 
+// options: [timeout, random=false]
+static AStatus esp_ble_connect (AVal addr, AVal opts) {
+    const char* fn = "ble.connect";
+    const char* a = NULL;
+    drv_ble_connect_opts_t o = { .timeout_us=0, .random=false };
+    AStatus st = esp_str(fn, 1, addr, &a);
+    if (st==A_OK && opts.type!=A_NIL) {
+        st = esp_ble_table(fn, "options", opts);
+        ATab* t = (st == A_OK) ? A_TAB_OF(opts) : NULL;
+        AVal tv = (st == A_OK) ? esp_ble_get(t, "timeout") : a_nil();
+        if (st==A_OK && tv.type!=A_NIL) {
+            if (!a_isnum(tv) || a_dbl(tv) <= 0) {
+                st = a_error("%s : expected a positive duration for options.timeout", fn);
+            } else {
+                o.timeout_us = (int64_t) (a_dbl(tv) * A_CLOCK_US);
+            }
+        }
+        if (st == A_OK) {
+            o.random = esp_ble_bool(t, "random", 0);
+        }
+    }
+    if (st == A_OK) st = esp_chk(drv_ble_connect(a, &o));
+    return st;
+}
+
+static AStatus esp_ble_cu (const char* fn, AVal conn, AVal uuid, int64_t* c, const char** u) {
+    AStatus st = esp_int(fn, 1, conn, c);
+    if (st == A_OK) st = esp_str(fn, 2, uuid, u);
+    return st;
+}
+
+static AStatus esp_ble_read (AVal conn, AVal uuid) {
+    int64_t c = 0; const char* u = NULL;
+    AStatus st = esp_ble_cu("ble.read", conn, uuid, &c, &u);
+    if (st == A_OK) st = esp_chk(drv_ble_read((int) c, u));
+    return st;
+}
+
+static AStatus esp_ble_write (AVal conn, AVal uuid, AVal v, AVal resp) {
+    int64_t c = 0; const char* u = NULL; const char* d = NULL;
+    AStatus st = esp_ble_cu("ble.write", conn, uuid, &c, &u);
+    if (st == A_OK) st = esp_str("ble.write", 3, v, &d);
+    bool r = (resp.type == A_NIL) || a_truthy(resp);
+    if (st == A_OK) st = esp_chk(drv_ble_write((int) c, u, (const uint8_t*) d,
+                                               (int) A_STR_OF(v)->len, r));
+    return st;
+}
+
+static AStatus esp_ble_sub (AVal conn, AVal uuid, bool on) {
+    int64_t c = 0; const char* u = NULL;
+    AStatus st = esp_ble_cu(on ? "ble.subscribe" : "ble.unsubscribe", conn, uuid, &c, &u);
+    if (st == A_OK) st = esp_chk(drv_ble_subscribe((int) c, u, on));
+    return st;
+}
+
+static drv_ble_peer_t esp_ble_peer;
+
+static void esp_ble_put (ATab* t, const char* k, AVal v) {
+    AVal ks = a_strz(k);
+    a_tab_set(t, ks, v);
+    a_dec(ks);
+    a_dec(v);
+}
+
+// [[uuid, chars=[[uuid, read, write, notify, indicate], ...]], ...], as ble.start
+static AStatus esp_ble_services (AVal conn, AVal* ret) {
+    int64_t c = 0;
+    AStatus st = esp_int("ble.services", 1, conn, &c);
+    if (st == A_OK) st = esp_chk(drv_ble_services((int) c, &esp_ble_peer));
+    if (st != A_OK) {
+        return st;
+    }
+    AVal vs = a_tab();
+    for (int i=0; i<esp_ble_peer.nsvcs; i++) {
+        AVal sv = a_tab();
+        AVal cs = a_tab();
+        int n = 0;
+        for (int j=0; j<esp_ble_peer.nchrs; j++) {
+            drv_ble_peer_chr_t* ch = &esp_ble_peer.chrs[j];
+            if (ch->svc != i) {
+                continue;
+            }
+            AVal cv = a_tab();
+            esp_ble_put(A_TAB_OF(cv), "uuid",     a_strz(ch->uuid));
+            esp_ble_put(A_TAB_OF(cv), "read",     a_bool(ch->flags & DRV_BLE_F_READ));
+            esp_ble_put(A_TAB_OF(cv), "write",    a_bool(ch->flags & DRV_BLE_F_WRITE));
+            esp_ble_put(A_TAB_OF(cv), "notify",   a_bool(ch->flags & DRV_BLE_F_NOTIFY));
+            esp_ble_put(A_TAB_OF(cv), "indicate", a_bool(ch->flags & DRV_BLE_F_INDICATE));
+            a_tab_set(A_TAB_OF(cs), a_int(n++), cv);
+            a_dec(cv);
+        }
+        esp_ble_put(A_TAB_OF(sv), "uuid",  a_strz(esp_ble_peer.svcs[i]));
+        esp_ble_put(A_TAB_OF(sv), "chars", cs);
+        a_tab_set(A_TAB_OF(vs), a_int(i), sv);
+        a_dec(sv);
+    }
+    a_set(ret, vs);
+    return A_OK;
+}
+
 static void esp_ble_quit (void) {
     (void) drv_ble_stop();
 }
@@ -284,6 +390,41 @@ func ble.stop_scan () {
     `st = esp_chk(drv_ble_stop_scan());`
 }
 
+;; The board as a central. options: [timeout=5s, random=false]
+;; emits :ble.connected [role="central"] once the services of the peer are
+;; discovered, or :ble.disconnected [conn=nil] if it fails
+func ble.connect (addr, options) {
+    `st = esp_ble_connect($addr, $options);`
+}
+
+;; emits :ble.client.read [conn, uuid, data, status]
+func ble.read (conn, uuid) {
+    `st = esp_ble_read($conn, $uuid);`
+}
+
+;; emits :ble.client.write [conn, uuid, status]; response: true (the default)
+;; waits for the peer, false sends at once ("write without response")
+func ble.write (conn, uuid, data, response) {
+    `st = esp_ble_write($conn, $uuid, $data, $response);`
+}
+
+;; emits :ble.client.subscribe [conn, uuid, on, status], then
+;; :ble.client.notify [conn, uuid, data, indication] at each notification
+func ble.subscribe (conn, uuid) {
+    `st = esp_ble_sub($conn, $uuid, true);`
+}
+
+func ble.unsubscribe (conn, uuid) {
+    `st = esp_ble_sub($conn, $uuid, false);`
+}
+
+;; what ble.connect discovered: [[uuid, chars=[[uuid, read, write, notify, indicate], ...]], ...]
+func ble.services (conn) {
+    var v = nil
+    `st = esp_ble_services($conn, &$v);`
+    v
+}
+
 func ble.stats () {
     `drv_ble_stats(&esp_ble_st);`
     [dropped = `:number esp_ble_st.dropped`]
@@ -294,15 +435,18 @@ set esp32.drain@(`:number DRV_SRC_BLE`) = func () {
     val time = `:number esp_ble_evt.time_us / A_CLOCK_US`
     val kind = `:number esp_ble_evt.kind`
     val conn = `:number esp_ble_evt.conn`
+    val role = if `:boolean esp_ble_evt.central` => "central" => "peripheral"
     ifs {
         kind == `:number DRV_BLE_CONNECTED` => emit(:ble.connected [
             conn = conn,
             addr = `:string esp_ble_evt.addr`,
+            role = role,
             time = time,
         ])
         kind == `:number DRV_BLE_DISCONNECTED` => emit(:ble.disconnected [
-            conn   = conn,
+            conn   = if conn < 0 => nil => conn,
             addr   = `:string esp_ble_evt.addr`,
+            role   = role,
             reason = `:number esp_ble_evt.reason`,
             time   = time,
         ])
@@ -343,6 +487,33 @@ set esp32.drain@(`:number DRV_SRC_BLE`) = func () {
         kind == `:number DRV_BLE_SCAN_DONE` => emit(:ble.scan [
             status = `:string esp_ble_evt.status`,
             time   = time,
+        ])
+        kind == `:number DRV_BLE_CLIENT_READ` => emit(:ble.client.read [
+            conn   = conn,
+            uuid   = `:string esp_ble_evt.uuid`,
+            data   = `:atmos a_str((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
+            status = `:string esp_ble_evt.status`,
+            time   = time,
+        ])
+        kind == `:number DRV_BLE_CLIENT_WRITE` => emit(:ble.client.write [
+            conn   = conn,
+            uuid   = `:string esp_ble_evt.uuid`,
+            status = `:string esp_ble_evt.status`,
+            time   = time,
+        ])
+        kind == `:number DRV_BLE_CLIENT_SUBSCRIBE` => emit(:ble.client.subscribe [
+            conn   = conn,
+            uuid   = `:string esp_ble_evt.uuid`,
+            on     = `:boolean esp_ble_evt.notify`,
+            status = `:string esp_ble_evt.status`,
+            time   = time,
+        ])
+        kind == `:number DRV_BLE_CLIENT_NOTIFY` => emit(:ble.client.notify [
+            conn       = conn,
+            uuid       = `:string esp_ble_evt.uuid`,
+            data       = `:atmos a_str((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
+            indication = `:boolean esp_ble_evt.indicate`,
+            time       = time,
         ])
     }
 }

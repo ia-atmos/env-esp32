@@ -10,6 +10,14 @@
 // a client is answered at once, in the task of the host, from the value
 // that the program set (drv_ble_set), and a write updates it.
 //
+// As a central (drv_ble_connect), the board discovers the services of the
+// peer before it tells the program of the connection: the MTU exchange,
+// then the services, their characteristics, and the CCCD of each one that
+// notifies, one request after the other (the callbacks chain them, in the
+// task of the host). The requests of the program (read, write, subscribe)
+// go to a queue of the connection, run one at a time, as ATT allows: the
+// callback of one starts the next.
+//
 // BLE has its own controller, apart from the Wi-Fi radio of radio.c; with
 // both, ESP-IDF time-shares the antenna (coexistence).
 
@@ -36,6 +44,9 @@
 
 #define QUEUE_LEN   16
 #define HCI_LOCAL   0x16            // connection terminated by the local host
+#define HCI_FAILED  0x3e            // connection failed to be established
+#define CENTRAL     ((void*) 1)     // the argument of gap_cb for drv_ble_connect
+#define ADDR_CACHE  16              // the types of the addresses heard in scans
 
 // A program that includes env/ble.atm links this file: drv/esp32/main.c
 // then keeps the memory of the controller, which it releases otherwise.
@@ -68,13 +79,52 @@ static int   s_nsvc = 0;
 static struct ble_gatt_svc_def s_defs[DRV_BLE_SVC_MAX + 1];
 static struct ble_gatt_chr_def s_cdefs[DRV_BLE_CHR_MAX + DRV_BLE_SVC_MAX];
 
+// a characteristic and a service of a peer (central)
+typedef struct {
+    ble_uuid_any_t uuid;
+    uint16_t def_handle, val_handle;
+    uint16_t cccd;                      // 0 if none
+    uint8_t  props;                     // BLE_GATT_CHR_PROP_*
+    uint8_t  svc;
+} pchr_t;
+
+typedef struct {
+    ble_uuid_any_t uuid;
+    uint16_t start, end;
+} psvc_t;
+
+// a request of the program to a peer
+typedef enum { OP_READ, OP_WRITE, OP_SUB } op_kind_t;
+typedef struct {
+    op_kind_t kind;
+    int       chr;
+    bool      on;                       // OP_SUB
+    int       len;                      // OP_WRITE
+    uint8_t   data[DRV_BLE_VAL_MAX];
+} op_t;
+
 typedef struct {
     bool     used;
     uint16_t handle;
     char     addr[18];
+    bool     central;                   // the role of the board
+    bool     announced;                 // CONNECTED queued (a central: after discovery)
+    // central: the discovery (by the task of the host, before `announced`)
+    int      nsvcs, nchrs;
+    psvc_t   svcs[DRV_BLE_PEER_SVC_MAX];
+    pchr_t   chrs[DRV_BLE_PEER_CHR_MAX];
+    int      disc;                      // the service, then the characteristic, in course
+    // central: the requests, in order (under s_lock)
+    op_t     ops[DRV_BLE_OPS_MAX];
+    int      ops_head, ops_n;
+    bool     busy;                      // the request at the head is in course
 } conn_t;
 
-static conn_t s_conns[DRV_BLE_CONN_MAX];       // under s_lock
+static conn_t s_conns[DRV_BLE_CONN_MAX];       // the slots, under s_lock
+static bool   s_connecting = false;            // under s_lock: drv_ble_connect in course
+static char   s_connect_addr[18];
+static ble_addr_t s_addrs[ADDR_CACHE];         // under s_lock
+static int    s_naddrs = 0;
 
 static QueueHandle_t     s_queue = NULL;
 static SemaphoreHandle_t s_lock  = NULL;
@@ -251,6 +301,16 @@ static void on_adv (const struct ble_gap_disc_desc* d) {
     if (ble_hs_adv_parse_fields(&f, d->data, d->length_data) != 0) {
         return;
     }
+    lock();
+    bool known = false;
+    for (int i=0; i<s_naddrs; i++) {
+        known = known || !memcmp(s_addrs[i].val, d->addr.val, 6);
+    }
+    if (!known) {
+        s_addrs[s_naddrs % ADDR_CACHE] = d->addr;     // the oldest gives place
+        s_naddrs = (s_naddrs < ADDR_CACHE) ? s_naddrs + 1 : ADDR_CACHE;
+    }
+    unlock();
     memset(&e, 0, sizeof(e));
     e.kind = DRV_BLE_ADV;
     e.time_us = esp_timer_get_time();
@@ -279,6 +339,258 @@ static void on_adv (const struct ble_gap_disc_desc* d) {
     queue_if_running(&e);
 }
 
+///////////////////////////////////////////////////////////////////////////////
+// CENTRAL (the task of the host, but op_add and op_run)
+///////////////////////////////////////////////////////////////////////////////
+
+// The slot of a connection, or NULL; under s_lock.
+static conn_t* conn_slot (uint16_t h) {
+    for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+        if (s_conns[i].used && s_conns[i].handle==h) {
+            return &s_conns[i];
+        }
+    }
+    return NULL;
+}
+
+// The slot of a connection being discovered: only the task of the host
+// touches what it discovers, before `announced`.
+static conn_t* conn_disc (uint16_t h) {
+    lock();
+    conn_t* c = conn_slot(h);
+    unlock();
+    return c;
+}
+
+static int peer_flags (uint8_t props) {
+    return ((props & BLE_GATT_CHR_PROP_READ) ? DRV_BLE_F_READ : 0)
+         | ((props & (BLE_GATT_CHR_PROP_WRITE|BLE_GATT_CHR_PROP_WRITE_NO_RSP)) ? DRV_BLE_F_WRITE : 0)
+         | ((props & BLE_GATT_CHR_PROP_NOTIFY)   ? DRV_BLE_F_NOTIFY   : 0)
+         | ((props & BLE_GATT_CHR_PROP_INDICATE) ? DRV_BLE_F_INDICATE : 0);
+}
+
+// The discovery failed: the disconnection tells the program (conn -1).
+static void disc_fail (uint16_t h) {
+    (void) ble_gap_terminate(h, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+static void announce (conn_t* c) {
+    drv_ble_evt_t e;
+    memset(&e, 0, sizeof(e));
+    e.kind = DRV_BLE_CONNECTED;
+    e.time_us = esp_timer_get_time();
+    e.conn = c->handle;
+    e.central = true;
+    lock();
+    c->announced = true;
+    strcpy(e.addr, c->addr);
+    unlock();
+    queue_if_running(&e);
+}
+
+static int disc_dsc_cb (uint16_t h, const struct ble_gatt_error* err,
+                        uint16_t chr_val, const struct ble_gatt_dsc* dsc, void* arg);
+static int disc_chr_cb (uint16_t h, const struct ble_gatt_error* err,
+                        const struct ble_gatt_chr* chr, void* arg);
+
+// The CCCD of each characteristic that notifies, from c->disc, then done.
+static void disc_dscs (conn_t* c) {
+    for (; c->disc < c->nchrs; c->disc++) {
+        pchr_t* ch = &c->chrs[c->disc];
+        if (!(ch->props & (BLE_GATT_CHR_PROP_NOTIFY|BLE_GATT_CHR_PROP_INDICATE))) {
+            continue;
+        }
+        bool next = (c->disc+1 < c->nchrs) && (c->chrs[c->disc+1].svc == ch->svc);
+        uint16_t end = next ? c->chrs[c->disc+1].def_handle - 1 : c->svcs[ch->svc].end;
+        if (end <= ch->val_handle) {
+            continue;
+        }
+        if (ble_gattc_disc_all_dscs(c->handle, ch->val_handle, end, disc_dsc_cb, NULL) != 0) {
+            disc_fail(c->handle);
+        }
+        return;                         // disc_dsc_cb goes on
+    }
+    announce(c);
+}
+
+// The characteristics of the service c->disc, then the descriptors.
+static void disc_chrs (conn_t* c) {
+    if (c->disc < c->nsvcs) {
+        psvc_t* sv = &c->svcs[c->disc];
+        if (ble_gattc_disc_all_chrs(c->handle, sv->start, sv->end, disc_chr_cb, NULL) != 0) {
+            disc_fail(c->handle);
+        }
+        return;                         // disc_chr_cb goes on
+    }
+    c->disc = 0;
+    disc_dscs(c);
+}
+
+static int disc_dsc_cb (uint16_t h, const struct ble_gatt_error* err,
+                        uint16_t chr_val, const struct ble_gatt_dsc* dsc, void* arg) {
+    conn_t* c = conn_disc(h);
+    if (c == NULL) {
+        return 0;
+    }
+    if (err->status == 0) {
+        if (ble_uuid_cmp(&dsc->uuid.u, BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_CFG_UUID16)) == 0) {
+            c->chrs[c->disc].cccd = dsc->handle;
+        }
+    } else if (err->status == BLE_HS_EDONE) {
+        c->disc++;
+        disc_dscs(c);
+    } else {
+        disc_fail(h);
+    }
+    return 0;
+}
+
+static int disc_chr_cb (uint16_t h, const struct ble_gatt_error* err,
+                        const struct ble_gatt_chr* chr, void* arg) {
+    conn_t* c = conn_disc(h);
+    if (c == NULL) {
+        return 0;
+    }
+    if (err->status == 0) {
+        if (c->nchrs < DRV_BLE_PEER_CHR_MAX) {  // the others are not reachable
+            pchr_t* ch = &c->chrs[c->nchrs++];
+            ch->uuid = chr->uuid;
+            ch->def_handle = chr->def_handle;
+            ch->val_handle = chr->val_handle;
+            ch->props = chr->properties;
+            ch->cccd = 0;
+            ch->svc = (uint8_t) c->disc;
+        }
+    } else if (err->status == BLE_HS_EDONE) {
+        c->disc++;
+        disc_chrs(c);
+    } else {
+        disc_fail(h);
+    }
+    return 0;
+}
+
+static int disc_svc_cb (uint16_t h, const struct ble_gatt_error* err,
+                        const struct ble_gatt_svc* sv, void* arg) {
+    conn_t* c = conn_disc(h);
+    if (c == NULL) {
+        return 0;
+    }
+    if (err->status == 0) {
+        if (c->nsvcs < DRV_BLE_PEER_SVC_MAX) {
+            psvc_t* p = &c->svcs[c->nsvcs++];
+            p->uuid = sv->uuid;
+            p->start = sv->start_handle;
+            p->end = sv->end_handle;
+        }
+    } else if (err->status == BLE_HS_EDONE) {
+        c->disc = 0;
+        disc_chrs(c);
+    } else {
+        disc_fail(h);
+    }
+    return 0;
+}
+
+static void disc_start (uint16_t h) {
+    if (ble_gattc_disc_all_svcs(h, disc_svc_cb, NULL) != 0) {
+        disc_fail(h);
+    }
+}
+
+static int mtu_cb (uint16_t h, const struct ble_gatt_error* err, uint16_t mtu, void* arg) {
+    disc_start(h);                      // with the MTU negotiated or not
+    return 0;
+}
+
+// The request at the head of the queue of `h` ended: queues its result.
+static void op_done (uint16_t h, bool ok, struct os_mbuf* om) {
+    drv_ble_evt_t e;
+    memset(&e, 0, sizeof(e));
+    lock();
+    conn_t* c = conn_slot(h);
+    if (c==NULL || c->ops_n==0) {
+        unlock();
+        return;
+    }
+    op_t* op = &c->ops[c->ops_head];
+    e.kind = (op->kind == OP_READ)  ? DRV_BLE_CLIENT_READ
+           : (op->kind == OP_WRITE) ? DRV_BLE_CLIENT_WRITE : DRV_BLE_CLIENT_SUBSCRIBE;
+    e.notify = op->on;
+    fmt_uuid(&c->chrs[op->chr].uuid.u, e.uuid);
+    c->ops_head = (c->ops_head + 1) % DRV_BLE_OPS_MAX;
+    c->ops_n--;
+    unlock();
+    e.time_us = esp_timer_get_time();
+    e.conn = h;
+    e.status = ok ? "success" : "fail";
+    if (ok && om != NULL) {
+        uint16_t n = 0;
+        (void) ble_hs_mbuf_to_flat(om, e.data, sizeof(e.data), &n);
+        e.len = n;
+    }
+    queue_if_running(&e);
+}
+
+static int read_cb (uint16_t h, const struct ble_gatt_error* err,
+                    struct ble_gatt_attr* attr, void* arg);
+static int write_cb (uint16_t h, const struct ble_gatt_error* err,
+                     struct ble_gatt_attr* attr, void* arg);
+
+// Starts the request at the head of the queue of `h`, if any (from either
+// task: `busy` keeps it to one at a time).
+static void op_run (uint16_t h) {
+    static op_t op;                     // under `busy`: one runner at a time
+    while (1) {
+        lock();
+        conn_t* c = conn_slot(h);
+        if (c==NULL || c->ops_n==0) {
+            if (c != NULL) {
+                c->busy = false;
+            }
+            unlock();
+            return;
+        }
+        op = c->ops[c->ops_head];
+        pchr_t ch = c->chrs[op.chr];
+        unlock();
+        int rc;
+        switch (op.kind) {
+            case OP_READ:
+                rc = ble_gattc_read(h, ch.val_handle, read_cb, NULL);
+                break;
+            case OP_WRITE:
+                rc = ble_gattc_write_flat(h, ch.val_handle, op.data, op.len, write_cb, NULL);
+                break;
+            default: {
+                uint8_t v[2] = { 0, 0 };
+                if (op.on) {
+                    v[0] = (ch.props & BLE_GATT_CHR_PROP_NOTIFY) ? 1 : 2;
+                }
+                rc = ble_gattc_write_flat(h, ch.cccd, v, sizeof(v), write_cb, NULL);
+            }
+        }
+        if (rc == 0) {
+            return;                     // its callback goes on
+        }
+        op_done(h, false, NULL);
+    }
+}
+
+static int read_cb (uint16_t h, const struct ble_gatt_error* err,
+                    struct ble_gatt_attr* attr, void* arg) {
+    op_done(h, err->status==0, (attr != NULL) ? attr->om : NULL);
+    op_run(h);
+    return 0;
+}
+
+static int write_cb (uint16_t h, const struct ble_gatt_error* err,
+                     struct ble_gatt_attr* attr, void* arg) {
+    op_done(h, err->status==0, NULL);
+    op_run(h);
+    return 0;
+}
+
 static int gap_cb (struct ble_gap_event* ev, void* arg) {
     drv_ble_evt_t* e;
     static drv_ble_evt_t s_e;           // only the task of the host writes here
@@ -289,21 +601,54 @@ static int gap_cb (struct ble_gap_event* ev, void* arg) {
         case BLE_GAP_EVENT_CONNECT: {
             struct ble_gap_conn_desc desc;
             if (ev->connect.status!=0 || ble_gap_conn_find(ev->connect.conn_handle, &desc)!=0) {
-                return 0;               // a failed attempt: the advertising ended
+                if (arg == CENTRAL) {   // drv_ble_connect failed
+                    lock();
+                    bool was = s_connecting;
+                    s_connecting = false;
+                    strcpy(e->addr, s_connect_addr);
+                    unlock();
+                    if (was) {          // else drv_ble_stop already told it
+                        e->kind = DRV_BLE_DISCONNECTED;
+                        e->conn = -1;
+                        e->central = true;
+                        e->reason = HCI_FAILED;
+                        queue_if_running(e);
+                    }
+                }
+                return 0;               // as a peripheral: the advertising ended
             }
-            e->kind = DRV_BLE_CONNECTED;
-            e->conn = ev->connect.conn_handle;
-            fmt_addr(desc.peer_id_addr.val, e->addr);
+            bool central = (desc.role == BLE_GAP_ROLE_MASTER);
+            uint16_t h = ev->connect.conn_handle;
+            conn_t* c = NULL;
             lock();
-            for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+            if (central) {
+                s_connecting = false;
+            }
+            for (int i=0; i<DRV_BLE_CONN_MAX && c==NULL; i++) {
                 if (!s_conns[i].used) {
-                    s_conns[i].used = true;
-                    s_conns[i].handle = e->conn;
-                    strcpy(s_conns[i].addr, e->addr);
-                    break;
+                    c = &s_conns[i];
+                    memset(c, 0, sizeof(*c));
+                    c->used = true;
+                    c->handle = h;
+                    c->central = central;
+                    c->announced = !central;
+                    fmt_addr(desc.peer_id_addr.val, c->addr);
                 }
             }
             unlock();
+            if (c == NULL) {
+                (void) ble_gap_terminate(h, BLE_ERR_REM_USER_CONN_TERM);
+                return 0;
+            }
+            if (central) {              // discovers, then announces
+                if (ble_gattc_exchange_mtu(h, mtu_cb, NULL) != 0) {
+                    disc_start(h);
+                }
+                return 0;
+            }
+            e->kind = DRV_BLE_CONNECTED;
+            e->conn = h;
+            strcpy(e->addr, c->addr);
             queue_if_running(e);
             return 0;
         }
@@ -315,11 +660,14 @@ static int gap_cb (struct ble_gap_event* ev, void* arg) {
             e->reason = (r >= BLE_HS_ERR_HCI_BASE) ? r - BLE_HS_ERR_HCI_BASE : r;
             bool known = false;
             lock();
-            for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
-                if (s_conns[i].used && s_conns[i].handle==e->conn) {
-                    s_conns[i].used = false;
-                    known = true;
+            conn_t* c = conn_slot((uint16_t) e->conn);
+            if (c != NULL) {
+                known = true;
+                e->central = c->central;
+                if (!c->announced) {
+                    e->conn = -1;       // the program never saw it
                 }
+                c->used = false;
             }
             unlock();
             if (known) {                // else drv_ble_stop already told it
@@ -339,12 +687,42 @@ static int gap_cb (struct ble_gap_event* ev, void* arg) {
                 }
             }
             return 0;
-        case BLE_GAP_EVENT_MTU:
-            e->kind = DRV_BLE_MTU;
-            e->conn = ev->mtu.conn_handle;
-            e->mtu = ev->mtu.value;
-            queue_if_running(e);
+        case BLE_GAP_EVENT_MTU: {
+            lock();
+            conn_t* c = conn_slot(ev->mtu.conn_handle);
+            bool seen = (c != NULL) && c->announced;
+            unlock();
+            if (seen) {                 // a central: before its CONNECTED, none
+                e->kind = DRV_BLE_MTU;
+                e->conn = ev->mtu.conn_handle;
+                e->mtu = ev->mtu.value;
+                queue_if_running(e);
+            }
             return 0;
+        }
+        case BLE_GAP_EVENT_NOTIFY_RX: {
+            bool found = false;
+            lock();
+            conn_t* c = conn_slot(ev->notify_rx.conn_handle);
+            for (int i=0; c!=NULL && c->central && c->announced && i<c->nchrs; i++) {
+                if (c->chrs[i].val_handle == ev->notify_rx.attr_handle) {
+                    fmt_uuid(&c->chrs[i].uuid.u, e->uuid);
+                    found = true;
+                    break;
+                }
+            }
+            unlock();
+            if (found) {
+                uint16_t n = 0;
+                e->kind = DRV_BLE_CLIENT_NOTIFY;
+                e->conn = ev->notify_rx.conn_handle;
+                e->indicate = ev->notify_rx.indication;
+                (void) ble_hs_mbuf_to_flat(ev->notify_rx.om, e->data, sizeof(e->data), &n);
+                e->len = n;
+                queue_if_running(e);
+            }
+            return 0;
+        }
         case BLE_GAP_EVENT_DISC:
             on_adv(&ev->disc);
             return 0;
@@ -511,6 +889,7 @@ const char* drv_ble_start (const char* name) {
     lock();
     memset(s_conns, 0, sizeof(s_conns));
     s_scanning = false;
+    s_connecting = false;
     s_running  = true;
     unlock();
     (void) xSemaphoreTake(s_sync, 0);
@@ -532,16 +911,28 @@ const char* drv_ble_stop (void) {
     if (!s_started) {
         return NULL;
     }
-    conn_t conns[DRV_BLE_CONN_MAX];
+    struct { bool used, central; int conn; uint16_t handle; char addr[18]; } conns[DRV_BLE_CONN_MAX];
     lock();
     s_running = false;                  // from now, the callbacks drop
     bool scanning = s_scanning;
     s_scanning = false;
-    memcpy(conns, s_conns, sizeof(conns));
-    memset(s_conns, 0, sizeof(s_conns));
+    bool connecting = s_connecting;
+    s_connecting = false;
+    for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+        conn_t* c = &s_conns[i];
+        conns[i].used = c->used;
+        conns[i].central = c->central;
+        conns[i].handle = c->handle;
+        conns[i].conn = c->announced ? c->handle : -1;
+        strcpy(conns[i].addr, c->addr);
+        c->used = false;
+    }
     unlock();
     (void) ble_gap_adv_stop();
     (void) ble_gap_disc_cancel();
+    if (connecting) {
+        (void) ble_gap_conn_cancel();
+    }
     for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
         if (conns[i].used) {
             (void) ble_gap_terminate(conns[i].handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -561,11 +952,22 @@ const char* drv_ble_stop (void) {
             memset(&e, 0, sizeof(e));
             e.kind = DRV_BLE_DISCONNECTED;
             e.time_us = esp_timer_get_time();
-            e.conn = conns[i].handle;
+            e.conn = conns[i].conn;
+            e.central = conns[i].central;
             strcpy(e.addr, conns[i].addr);
             e.reason = HCI_LOCAL;
             queue_force(&e);
         }
+    }
+    if (connecting) {                   // the attempt of drv_ble_connect
+        memset(&e, 0, sizeof(e));
+        e.kind = DRV_BLE_DISCONNECTED;
+        e.time_us = esp_timer_get_time();
+        e.conn = -1;
+        e.central = true;
+        strcpy(e.addr, s_connect_addr);
+        e.reason = HCI_LOCAL;
+        queue_force(&e);
     }
     if (scanning) {
         memset(&e, 0, sizeof(e));
@@ -775,6 +1177,211 @@ const char* drv_ble_stop_scan (void) {
     e.status = "stopped";
     queue_force(&e);
     drv_clock_wake();
+    return NULL;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// CENTRAL (the main task)
+///////////////////////////////////////////////////////////////////////////////
+
+// "aa:bb:cc:dd:ee:ff" to NimBLE, little endian
+static bool parse_addr (const char* s, uint8_t val[6]) {
+    unsigned v[6];
+    char end;
+    if (sscanf(s, "%x:%x:%x:%x:%x:%x%c", &v[0],&v[1],&v[2],&v[3],&v[4],&v[5],&end) != 6) {
+        return false;
+    }
+    for (int i=0; i<6; i++) {
+        if (v[i] > 0xFF) {
+            return false;
+        }
+        val[5-i] = (uint8_t) v[i];
+    }
+    return true;
+}
+
+const char* drv_ble_connect (const char* addr, const drv_ble_connect_opts_t* o) {
+    if (!s_started) {
+        return not_started("ble.connect");
+    }
+    ble_addr_t peer = { .type = BLE_ADDR_PUBLIC };
+    if (!parse_addr(addr, peer.val)) {
+        return drv_errf("ble.connect : invalid address '%s'", addr);
+    }
+    lock();
+    bool busy = s_connecting;
+    bool scanning = s_scanning;
+    if (o->random) {
+        peer.type = BLE_ADDR_RANDOM;
+    } else {
+        for (int i=0; i<s_naddrs; i++) {        // as heard in a scan
+            if (!memcmp(s_addrs[i].val, peer.val, 6)) {
+                peer.type = s_addrs[i].type;
+            }
+        }
+    }
+    unlock();
+    if (busy) {
+        return drv_errf("ble.connect : a connection is in progress");
+    }
+    if (scanning) {
+        (void) drv_ble_stop_scan();             // NimBLE cannot connect while it scans
+    }
+    int32_t ms = (o->timeout_us > 0) ? (int32_t) (o->timeout_us / 1000) : 5000;
+    lock();
+    s_connecting = true;
+    snprintf(s_connect_addr, sizeof(s_connect_addr), "%s", addr);
+    unlock();
+    int rc = ble_gap_connect(s_own, &peer, ms, NULL, gap_cb, CENTRAL);
+    if (rc != 0) {
+        lock();
+        s_connecting = false;
+        unlock();
+        return fail("ble.connect", "failed to start the connection", rc);
+    }
+    return NULL;
+}
+
+// The characteristic `uuid` of a connection as a central, announced; under s_lock.
+static const char* peer_chr (const char* fn, int conn, const char* uuid,
+                             conn_t** out, int* k) {
+    ble_uuid_any_t u;
+    if (!parse_uuid(uuid, &u)) {
+        return drv_errf("%s : invalid UUID '%s'", fn, uuid);
+    }
+    conn_t* c = (conn >= 0) ? conn_slot((uint16_t) conn) : NULL;
+    if (c==NULL || !c->central || !c->announced) {
+        return drv_errf("%s : no connection %d to a peripheral", fn, conn);
+    }
+    for (int i=0; i<c->nchrs; i++) {
+        if (ble_uuid_cmp(&c->chrs[i].uuid.u, &u.u) == 0) {
+            *out = c;
+            *k = i;
+            return NULL;
+        }
+    }
+    return drv_errf("%s : the peer has no characteristic '%s'", fn, uuid);
+}
+
+// Queues a request; runs it if none is in course.
+static const char* op_add (const char* fn, int conn, const char* uuid, op_t* op) {
+    if (!s_started) {
+        return not_started(fn);
+    }
+    conn_t* c = NULL;
+    int k = -1;
+    lock();
+    const char* err = peer_chr(fn, conn, uuid, &c, &k);
+    if (err == NULL) {
+        uint8_t p = c->chrs[k].props;
+        if (op->kind==OP_READ && !(p & BLE_GATT_CHR_PROP_READ)) {
+            err = drv_errf("%s : '%s' is not readable", fn, uuid);
+        } else if (op->kind==OP_WRITE && !(p & BLE_GATT_CHR_PROP_WRITE)) {
+            err = drv_errf("%s : '%s' is not writable (with response)", fn, uuid);
+        } else if (op->kind==OP_SUB && (c->chrs[k].cccd==0 ||
+                   !(p & (BLE_GATT_CHR_PROP_NOTIFY|BLE_GATT_CHR_PROP_INDICATE)))) {
+            err = drv_errf("%s : '%s' does not notify", fn, uuid);
+        } else if (c->ops_n == DRV_BLE_OPS_MAX) {
+            err = drv_errf("%s : %d requests in course on connection %d", fn, DRV_BLE_OPS_MAX, conn);
+        }
+    }
+    bool start = false;
+    if (err == NULL) {
+        op->chr = k;
+        c->ops[(c->ops_head + c->ops_n) % DRV_BLE_OPS_MAX] = *op;
+        c->ops_n++;
+        start = !c->busy;
+        c->busy = true;
+    }
+    unlock();
+    if (start) {
+        op_run((uint16_t) conn);
+    }
+    return err;
+}
+
+const char* drv_ble_read (int conn, const char* uuid) {
+    static op_t op;
+    memset(&op, 0, sizeof(op));
+    op.kind = OP_READ;
+    return op_add("ble.read", conn, uuid, &op);
+}
+
+const char* drv_ble_write (int conn, const char* uuid, const uint8_t* v, int len, bool response) {
+    if (len > DRV_BLE_VAL_MAX) {
+        return drv_errf("ble.write : value longer than %d bytes", DRV_BLE_VAL_MAX);
+    }
+    if (response) {
+        static op_t op;
+        memset(&op, 0, sizeof(op));
+        op.kind = OP_WRITE;
+        op.len = len;
+        memcpy(op.data, v, len);
+        return op_add("ble.write", conn, uuid, &op);
+    }
+    // no response: sent at once, out of the queue
+    if (!s_started) {
+        return not_started("ble.write");
+    }
+    conn_t* c = NULL;
+    int k = -1;
+    lock();
+    const char* err = peer_chr("ble.write", conn, uuid, &c, &k);
+    uint16_t handle = 0;
+    if (err == NULL) {
+        if (!(c->chrs[k].props & BLE_GATT_CHR_PROP_WRITE_NO_RSP)) {
+            err = drv_errf("ble.write : '%s' is not writable with no response", uuid);
+        }
+        handle = c->chrs[k].val_handle;
+    }
+    unlock();
+    if (err != NULL) {
+        return err;
+    }
+    int rc = ble_gattc_write_no_rsp_flat((uint16_t) conn, handle, v, (uint16_t) len);
+    static drv_ble_evt_t e;
+    memset(&e, 0, sizeof(e));
+    e.kind = DRV_BLE_CLIENT_WRITE;
+    e.time_us = esp_timer_get_time();
+    e.conn = conn;
+    lock();
+    fmt_uuid(&c->chrs[k].uuid.u, e.uuid);
+    unlock();
+    e.status = (rc == 0) ? "success" : "fail";
+    queue_force(&e);
+    drv_clock_wake();
+    return NULL;
+}
+
+const char* drv_ble_subscribe (int conn, const char* uuid, bool on) {
+    static op_t op;
+    memset(&op, 0, sizeof(op));
+    op.kind = OP_SUB;
+    op.on = on;
+    return op_add(on ? "ble.subscribe" : "ble.unsubscribe", conn, uuid, &op);
+}
+
+const char* drv_ble_services (int conn, drv_ble_peer_t* out) {
+    if (!s_started) {
+        return not_started("ble.services");
+    }
+    lock();
+    conn_t* c = (conn >= 0) ? conn_slot((uint16_t) conn) : NULL;
+    if (c==NULL || !c->central || !c->announced) {
+        unlock();
+        return drv_errf("ble.services : no connection %d to a peripheral", conn);
+    }
+    out->nsvcs = c->nsvcs;
+    for (int i=0; i<c->nsvcs; i++) {
+        fmt_uuid(&c->svcs[i].uuid.u, out->svcs[i]);
+    }
+    out->nchrs = c->nchrs;
+    for (int i=0; i<c->nchrs; i++) {
+        fmt_uuid(&c->chrs[i].uuid.u, out->chrs[i].uuid);
+        out->chrs[i].flags = peer_flags(c->chrs[i].props);
+        out->chrs[i].svc = c->chrs[i].svc;
+    }
+    unlock();
     return NULL;
 }
 
