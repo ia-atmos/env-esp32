@@ -14,7 +14,7 @@ spawn debug.Mem()
 
 loop {
     print("--- starting scan ---")
-    wifi.scan([show_hidden=true, max=20])
+    wifi.scan([hidden=true, max_aps=20])
     val ev = await :wifi.scan
     if ev.status == "success" {
         print(string.format("Found %d network(s):", #ev.aps))

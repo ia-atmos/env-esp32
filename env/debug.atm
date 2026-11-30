@@ -32,13 +32,13 @@ func debug.meminfo () {
 }
 
 ;; Steps of the clock per second: with ESP32_FPS, the clock never blocks
-;; and each step emits :fps; otherwise, the steps that move the time.
+;; and each step emits :debug.fps; otherwise, the steps that move the time.
 task debug.Fps () {
     loop {
         var n = 0
         watching 1s {
             if esp32.fps {
-                loop on :fps {
+                loop on :debug.fps {
                     set n = n + 1
                 }
             } else {
@@ -51,15 +51,14 @@ task debug.Fps () {
     }
 }
 
-func debug.pct (n, d) {
-    if d == 0 { 0 } else { (n / d) * 100 }
-}
-
 ;; Every second: the RAM (the static data plus the heap, which holds the
 ;; stack of the program), the heap and the stack, used of total, with the
 ;; most ever used, and the flash (the image of the application, of its
 ;; partition, and the size of the chip). Sizes in KB.
 task debug.Mem () {
+    val pct = func (n, d) {
+        if d == 0 { 0 } else { (n / d) * 100 }
+    }
     loop on 1s {
         val m = debug.meminfo()
         val heap_used = m.heap_total - m.heap_free
@@ -67,13 +66,13 @@ task debug.Mem () {
         val ram_total = m.static_ram + m.heap_total
         print(string.format(
             "[MEM] RAM %.1f/%.1f KB (%.1f%%, static %.1f) | Heap %.1f/%.1f KB, peak %.1f | Stack %.1f/%.1f KB, peak %.1f | Flash %.1f/%.1f KB (%.1f%%), chip %d KB",
-            ram_used / 1024, ram_total / 1024, debug.pct(ram_used, ram_total),
+            ram_used / 1024, ram_total / 1024, pct(ram_used, ram_total),
             m.static_ram / 1024,
             heap_used / 1024, m.heap_total / 1024,
             (m.heap_total - m.heap_min_free) / 1024,
             m.stack_used / 1024, m.stack_total / 1024, m.stack_peak / 1024,
             m.flash_app / 1024, m.flash_partition / 1024,
-            debug.pct(m.flash_app, m.flash_partition),
+            pct(m.flash_app, m.flash_partition),
             m.flash_chip // 1024
         ))
     }

@@ -1,0 +1,19 @@
+false	ir.start : expected a number for options.glitch_ns
+false	ir.start : expected a number for options.idle_ns
+false	wifi.connect : expected a string as argument 2
+false	wifi.connect : expected a string for options.bssid
+false	wifi.connect : expected a number for options.channel
+false	wifi.connect : expected a string for options.hostname
+false	wifi.connect : expected a string for options.power_save
+false	wifi.scan : expected a string for options.ssid
+false	wifi.scan : expected a number for options.channel
+false	wifi.scan : expected a number for options.max_aps
+false	wifi.start_ap : expected a string as argument 2
+false	wifi.start_ap : expected a number for options.channel
+false	wifi.start_ap : expected a number for options.max_conn
+false	sleep.deep : expected a number for ext0.pin
+false	sleep.deep : expected a string for ext0.pull
+false	sleep.deep : expected a number for ext1.pins
+false	sleep.deep : expected a string for ext1.mode
+false	sleep.light : expected a number for gpio.pin
+false	sleep.deep : expected a number for isolate

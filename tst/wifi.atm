@@ -14,7 +14,7 @@ loop _, ap in sc.aps {
 }
 
 ;; filtered scan (channel + max)
-wifi.scan([channel=6, max=1])
+wifi.scan([channel=6, max_aps=1])
 val sc2 = await :wifi.scan
 print(:scan_ch6, #sc2.aps, sc2.aps@0.ssid)
 

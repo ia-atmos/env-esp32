@@ -103,23 +103,19 @@ val preferences = []
 ;; namespace: 1 to 15 characters
 func preferences.open (namespace, readonly, partition) {
     `st = esp_prefs_open($namespace, $readonly, $partition);`
-    true
 }
 set preferences.begin = preferences.open
 
 func preferences.close () {
     `st = esp_chk(drv_prefs_close());`
-    true
 }
 
 func preferences.commit () {
     `st = esp_chk(drv_prefs_commit());`
-    true
 }
 
 func preferences.put_int (key, value, commit) {
     `st = esp_prefs_put_int($key, $value, $commit);`
-    true
 }
 
 func preferences.get_int (key, default) {
@@ -130,7 +126,6 @@ func preferences.get_int (key, default) {
 
 func preferences.put_bool (key, value, commit) {
     `st = esp_prefs_put_bool($key, $value, $commit);`
-    true
 }
 
 func preferences.get_bool (key, default) {
@@ -141,7 +136,6 @@ func preferences.get_bool (key, default) {
 
 func preferences.put_string (key, value, commit) {
     `st = esp_prefs_put_str($key, $value, $commit);`
-    true
 }
 
 func preferences.get_string (key, default) {
@@ -157,10 +151,8 @@ func preferences.is_key (key) {
 
 func preferences.remove (key, commit) {
     `st = esp_prefs_remove($key, $commit);`
-    true
 }
 
 func preferences.clear (commit) {
     `st = esp_chk(drv_prefs_clear(esp_prefs_commit($commit)));`
-    true
 }

@@ -49,8 +49,8 @@ inclusion: `espnow.stop` (with `reason="quit"`), `wifi.stop` (the radio
 turns off), `preferences.close` (which commits what is pending), and
 `ir.stop`. Since `quit` runs after the variables of the program are
 released, these stops are kept in C (`esp_quit_add` in
-`env/esp32.atm`), not in an Atmos table. `gpio` has no stop yet:
-watched pins and PWM channels stay as they were.
+`env/esp32.atm`), not in an Atmos table. `gpio` has no stop: it only
+configures pins.
 
 For `app/init.atm` (`gpio`, `ir`, `debug`, no `espnow`), the image is
 357 KB with 18 KB of static RAM; a program that also includes `espnow`
@@ -60,7 +60,7 @@ links the Wi-Fi stack, and its image is about 980 KB.
 
 | Module | Functions | Events |
 |---|---|---|
-| `clock` | `clock.now` (µs since boot) | the time |
+| `clock` | `clock.now` (the time since boot, in the unit of the build: µs, or ms with `ATMOS_CLOCK=ms`) | the time |
 | `gpio` | `setup`/`mode`, `read`, `write`, `watch`, `unwatch`, `read_adc`, `setup_pwm`, `attach_pwm`, `detach_pwm`, `stop_pwm`, `write_pwm`, `fade_pwm` | `:gpio [pin,value,edge,time]`, `:gpio.pwm_fade [channel,time]` |
 | `ir` | `start(pin [,options])`, `stop`, `stats` | `:ir [protocol,address,command,raw,bits,repeat,time]` |
 | `espnow` | `init`, `stop`, `add_peer`, `send`, `get_mac`, `get_channel`, `set_channel` | `:espnow.recv [mac,data,time]`, `:espnow.send [mac,status,time]`, `:espnow.stop [reason,time]` |
@@ -165,7 +165,10 @@ with sleep.
 - `:ir` gives `raw` as an integer, not as a hexadecimal string: integers
   have 64 bits.
 - `preferences` has one namespace open at a time, used through the
-  module; `open` gives `true`, not a handle with methods.
+  module; its functions, as those of every module, give `nil` (a failure
+  raises an error), not `true` or a handle with methods. A `get_*` of
+  an absent key gives its `default`, or `nil` with no default (not `0`,
+  `false` or `""`).
 - `debug.Fps` counts the steps of the clock in a second. The Lua clock
   stepped all the time; this one waits for the next timer or event, so
   the count is low when nothing happens.

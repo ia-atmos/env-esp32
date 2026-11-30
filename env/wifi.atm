@@ -32,21 +32,23 @@ static char           esp_wifi_mac[18];
 static const char*    esp_wifi_st;
 static int            esp_wifi_ch;
 
-static AStatus esp_wifi_opt_str (const char* fn, int i, AVal v, const char** out) {
+// An optional field `k` of the options (nil is NULL), as a string.
+static AStatus esp_wifi_opt_str (const char* fn, const char* k, AVal v, const char** out) {
     if (v.type == A_NIL) {
         *out = NULL;
         return A_OK;
     }
-    return esp_str(fn, i, v, out);
+    return esp_str_for(fn, k, v, out);
 }
 
-static AStatus esp_wifi_opt_int (const char* fn, int i, AVal v, int* out) {
+// An optional field `k` of the options (nil is 0), as an integer.
+static AStatus esp_wifi_opt_int (const char* fn, const char* k, AVal v, int* out) {
     if (v.type == A_NIL) {
         *out = 0;
         return A_OK;
     }
     int64_t n = 0;
-    AStatus st = esp_int(fn, i, v, &n);
+    AStatus st = esp_int_for(fn, k, v, &n);
     if (st == A_OK) {
         *out = (int) n;
     }
@@ -72,20 +74,20 @@ static AStatus esp_wifi_connect (AVal ssid, AVal pass, AVal bssid,
     const char* p = NULL;
     drv_wifi_connect_opts_t o = {0};
     AStatus st = esp_str("wifi.connect", 1, ssid, &s);
-    if (st == A_OK) st = esp_wifi_opt_str("wifi.connect", 2, pass, &p);
-    if (st == A_OK) st = esp_wifi_opt_str("wifi.connect", 3, bssid, &o.bssid);
-    if (st == A_OK) st = esp_wifi_opt_int("wifi.connect", 3, ch, &o.channel);
-    if (st == A_OK) st = esp_wifi_opt_str("wifi.connect", 3, host, &o.hostname);
-    if (st == A_OK) st = esp_wifi_opt_str("wifi.connect", 3, ps, &o.power_save);
+    if (st == A_OK) st = (pass.type == A_NIL) ? A_OK : esp_str("wifi.connect", 2, pass, &p);
+    if (st == A_OK) st = esp_wifi_opt_str("wifi.connect", "options.bssid", bssid, &o.bssid);
+    if (st == A_OK) st = esp_wifi_opt_int("wifi.connect", "options.channel", ch, &o.channel);
+    if (st == A_OK) st = esp_wifi_opt_str("wifi.connect", "options.hostname", host, &o.hostname);
+    if (st == A_OK) st = esp_wifi_opt_str("wifi.connect", "options.power_save", ps, &o.power_save);
     if (st == A_OK) st = esp_chk(drv_wifi_connect(s, p, &o));
     return st;
 }
 
 static AStatus esp_wifi_scan (AVal ssid, AVal ch, AVal hidden, AVal max_aps) {
     drv_wifi_scan_opts_t o = {0};
-    AStatus st = esp_wifi_opt_str("wifi.scan", 1, ssid, &o.ssid);
-    if (st == A_OK) st = esp_wifi_opt_int("wifi.scan", 1, ch, &o.channel);
-    if (st == A_OK) st = esp_wifi_opt_int("wifi.scan", 1, max_aps, &o.max_aps);
+    AStatus st = esp_wifi_opt_str("wifi.scan", "options.ssid", ssid, &o.ssid);
+    if (st == A_OK) st = esp_wifi_opt_int("wifi.scan", "options.channel", ch, &o.channel);
+    if (st == A_OK) st = esp_wifi_opt_int("wifi.scan", "options.max_aps", max_aps, &o.max_aps);
     o.show_hidden = (hidden.type != A_NIL) && a_truthy(hidden);
     if (st == A_OK) st = esp_chk(drv_wifi_scan(&o));
     return st;
@@ -97,9 +99,9 @@ static AStatus esp_wifi_start_ap (AVal ssid, AVal pass,
     const char* p = NULL;
     drv_wifi_ap_opts_t o = {0};
     AStatus st = esp_str("wifi.start_ap", 1, ssid, &s);
-    if (st == A_OK) st = esp_wifi_opt_str("wifi.start_ap", 2, pass, &p);
-    if (st == A_OK) st = esp_wifi_opt_int("wifi.start_ap", 3, ch, &o.channel);
-    if (st == A_OK) st = esp_wifi_opt_int("wifi.start_ap", 3, max_conn, &o.max_conn);
+    if (st == A_OK) st = (pass.type == A_NIL) ? A_OK : esp_str("wifi.start_ap", 2, pass, &p);
+    if (st == A_OK) st = esp_wifi_opt_int("wifi.start_ap", "options.channel", ch, &o.channel);
+    if (st == A_OK) st = esp_wifi_opt_int("wifi.start_ap", "options.max_conn", max_conn, &o.max_conn);
     o.hidden = (hidden.type != A_NIL) && a_truthy(hidden);
     if (st == A_OK) st = esp_chk(drv_wifi_start_ap(s, p, &o));
     return st;
@@ -185,13 +187,13 @@ set esp32.radios.wifi = func () {
     wifi.stop()
 }
 
-;; options: [ssid="...", channel=0, show_hidden=false, max=20]
+;; options: [ssid="...", channel=0, hidden=false, max_aps=20]
 func wifi.scan (options) {
-    val ssid        = if options => options.ssid        => nil
-    val channel     = if options => options.channel     => nil
-    val show_hidden = if options => options.show_hidden => nil
-    val max_aps     = if options => options.max         => nil
-    `st = esp_wifi_scan($ssid, $channel, $show_hidden, $max_aps);`
+    val ssid    = if options => options.ssid    => nil
+    val channel = if options => options.channel => nil
+    val hidden  = if options => options.hidden  => nil
+    val max_aps = if options => options.max_aps => nil
+    `st = esp_wifi_scan($ssid, $channel, $hidden, $max_aps);`
 }
 
 ;; options: [channel=1, max_conn=4, hidden=false]

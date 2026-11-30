@@ -1,0 +1,26 @@
+;; args: an invalid field of an options table is named in the error, as
+;; `options.channel`, and not as a position of an argument.
+
+include "../env/ir.atm"
+include "../env/wifi.atm"
+include "../env/sleep.atm"
+
+print(catch true { ir.start(15, [glitch_ns="x"]) })
+print(catch true { ir.start(15, [idle_ns=true]) })
+print(catch true { wifi.connect("LabNet", 10) })
+print(catch true { wifi.connect("LabNet", nil, [bssid=1]) })
+print(catch true { wifi.connect("LabNet", nil, [channel="6"]) })
+print(catch true { wifi.connect("LabNet", nil, [hostname=1]) })
+print(catch true { wifi.connect("LabNet", nil, [power_save=1]) })
+print(catch true { wifi.scan([ssid=1]) })
+print(catch true { wifi.scan([channel="1"]) })
+print(catch true { wifi.scan([max_aps="1"]) })
+print(catch true { wifi.start_ap("AP", 10) })
+print(catch true { wifi.start_ap("AP", nil, [channel="1"]) })
+print(catch true { wifi.start_ap("AP", nil, [max_conn="4"]) })
+print(catch true { sleep.deep([ext0=[pin="33"]]) })
+print(catch true { sleep.deep([ext0=[pin=33, pull=1]]) })
+print(catch true { sleep.deep([ext1=[pins=[32, "34"]]]) })
+print(catch true { sleep.deep([ext1=[pins=[32], mode=1]]) })
+print(catch true { sleep.light([gpio=[pin="4"]]) })
+print(catch true { sleep.deep([duration=1s, isolate=["12"]]) })

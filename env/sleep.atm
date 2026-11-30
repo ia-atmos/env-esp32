@@ -69,7 +69,7 @@ static AStatus esp_sleep_pin_list (const char* fn, const char* field,
             return a_error("%s : too many pins in %s (max %d)", fn, field, DRV_SLEEP_MAX_PINS);
         }
         int64_t p = 0;
-        AStatus st = esp_int(fn, 1, t->arr[i], &p);
+        AStatus st = esp_int_for(fn, field, t->arr[i], &p);
         if (st != A_OK) return st;
         dst[n++] = (int) p;
     }
@@ -83,7 +83,7 @@ static AStatus esp_sleep_parse_gpio_item (const char* fn, AVal v, drv_sleep_gpio
     }
     ATab* t = A_TAB_OF(v);
     int64_t p = 0;
-    AStatus st = esp_int(fn, 1, esp_sleep_get(t, "pin"), &p);
+    AStatus st = esp_int_for(fn, "gpio.pin", esp_sleep_get(t, "pin"), &p);
     if (st != A_OK) return st;
     int lvl = 0;
     st = esp_sleep_lvl(fn, esp_sleep_get(t, "level"), &lvl);
@@ -123,14 +123,14 @@ static AStatus esp_sleep_prepare (int is_deep, AVal arg) {
             }
             ATab* e0 = A_TAB_OF(ext0);
             int64_t p = 0;
-            AStatus st = esp_int(fn, 1, esp_sleep_get(e0, "pin"), &p);
+            AStatus st = esp_int_for(fn, "ext0.pin", esp_sleep_get(e0, "pin"), &p);
             if (st != A_OK) return st;
             int lvl = 0;
             st = esp_sleep_lvl(fn, esp_sleep_get(e0, "level"), &lvl);
             if (st != A_OK) return st;
             AVal pull = esp_sleep_get(e0, "pull");
             if (pull.type != A_NIL) {
-                st = esp_str(fn, 1, pull, &esp_sleep_cfg.ext0_pull);
+                st = esp_str_for(fn, "ext0.pull", pull, &esp_sleep_cfg.ext0_pull);
                 if (st != A_OK) return st;
             }
             esp_sleep_cfg.has_ext0 = true;
@@ -152,7 +152,7 @@ static AStatus esp_sleep_prepare (int is_deep, AVal arg) {
             }
             AVal mode = esp_sleep_get(e1, "mode");
             if (mode.type != A_NIL) {
-                st = esp_str(fn, 1, mode, &esp_sleep_cfg.ext1_mode);
+                st = esp_str_for(fn, "ext1.mode", mode, &esp_sleep_cfg.ext1_mode);
                 if (st != A_OK) return st;
             }
         }
@@ -364,7 +364,6 @@ func sleep.reset_reason () {
 
 func sleep.rtc_put_int (key, value) {
     `st = esp_rtc_put_int($key, $value);`
-    true
 }
 
 func sleep.rtc_get_int (key, default) {
@@ -375,7 +374,6 @@ func sleep.rtc_get_int (key, default) {
 
 func sleep.rtc_put_bool (key, value) {
     `st = esp_rtc_put_bool($key, $value);`
-    true
 }
 
 func sleep.rtc_get_bool (key, default) {
@@ -386,7 +384,6 @@ func sleep.rtc_get_bool (key, default) {
 
 func sleep.rtc_put_string (key, value) {
     `st = esp_rtc_put_str($key, $value);`
-    true
 }
 
 func sleep.rtc_get_string (key, default) {
@@ -402,10 +399,8 @@ func sleep.rtc_is_key (key) {
 
 func sleep.rtc_remove (key) {
     `st = esp_rtc_remove($key);`
-    true
 }
 
 func sleep.rtc_clear () {
     `drv_rtc_clear();`
-    true
 }

@@ -539,8 +539,8 @@ Starts a non-blocking scan for nearby Wi-Fi access points. Lazily starts Wi-Fi i
   * `options`: optional table with any of:
     * `ssid`: `string` to filter for a specific SSID.
     * `channel`: `integer` (`1` to `14`, `0` or omitted for all channels).
-    * `show_hidden`: `boolean` (default `false`).
-    * `max`: `integer` maximum APs to return (default `20`, capped at `32`, sorted by strongest RSSI).
+    * `hidden`: `boolean`, also list hidden networks (default `false`).
+    * `max_aps`: `integer` maximum APs to return (default `20`, capped at `32`, sorted by strongest RSSI).
 * **Cross Reference:** Emits **[`:wifi.scan`](#wifi-events)** when the scan ends: check its `status` before reading `aps`, which is `nil` unless `status` is `"success"`.
 
 ### `wifi.start_ap`
