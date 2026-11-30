@@ -27,12 +27,20 @@ Send: whether it does that, and the monitor log of the first minute.
 
 ## 2. Memory (#11, #12)
 
-From the same log: `Free Heap`, `Min Free` and `Stack Free` after a few
-fades. On the host the program peaks at about 31 KB of heap, with 64-bit
+From the same log, after a few fades. Each `[MEM]` line gives, in KB,
+used/total:
+
+- `RAM`: the static data (`.data` + `.bss`) plus the used heap, of the
+  static data plus the whole heap;
+- `Heap`: used now, of the total, and `peak` (the most ever used);
+- `Stack`: the stack of the program (the main task, in the heap) used
+  now, of `CONFIG_ESP_MAIN_TASK_STACK_SIZE`, and `peak` (high-water mark);
+- `Flash`: the image of the application, of its partition, and the
+  size of the chip. On the host the program peaks at about 31 KB of heap, with 64-bit
 pointers; on the board it should be less.
 
-Send: the three numbers after 1 minute and after 10 minutes (a leak shows
-as `Min Free` going down).
+Send: the `[MEM]` line after 1 minute and after 10 minutes (a leak shows
+as the heap `peak` going up).
 
 ## 3. Against Lua (#6)
 
