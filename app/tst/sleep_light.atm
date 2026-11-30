@@ -5,11 +5,11 @@
 ;; Press the onboard BOOT button (GPIO 0) during sleep to wake early.
 ;;
 ;; Build & flash:
-;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/sleep_light.atm build flash monitor
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/sleep_light.atm build flash monitor
 
-include "../env/sleep.atm"
-include "../env/gpio.atm"
-include "../env/debug.atm"
+include "../../env/sleep.atm"
+include "../../env/gpio.atm"
+include "../../env/debug.atm"
 
 print("Light Sleep test | reset:", sleep.reset_reason())
 gpio.setup(0, "input_pullup")

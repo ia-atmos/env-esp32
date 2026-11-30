@@ -1,16 +1,16 @@
 ;; Manual test with two boards, Wi-Fi with no router: this board joins the
-;; access point of app/pair_wifi_ap.atm (running on the other board).
+;; access point of app/tst/pair_wifi_ap.atm (running on the other board).
 ;;
 ;; It prints the connection and its IP, reconnects 3 seconds after a drop,
 ;; and pings the AP over ESP-NOW every second, printing each echo with its
 ;; round trip. Connected, the station is on the channel of the AP, so the
 ;; pings reach it.
 ;;
-;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/pair_wifi_sta.atm build
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_wifi_sta.atm build
 ;;   idf.py -p /dev/ttyUSB1 flash monitor
 
-include "../env/wifi.atm"
-include "../env/espnow.atm"
+include "../../env/wifi.atm"
+include "../../env/espnow.atm"
 
 wifi.connect("atmos-pair", "atmos1234", [power_save="none"])  ;; no power saving: ESP-NOW receives all
 espnow.init()

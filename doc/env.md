@@ -118,9 +118,12 @@ and `:wifi`). Reconnection policy is left to the Atmos program (e.g., a
 - Programs that do not include `env/wifi.atm` or `env/espnow.atm` do not
   link the Wi-Fi stack.
 
-Manual board test programs are provided in `app/`:
-`app/wifi_scan.atm`, `app/wifi_sta.atm`, `app/wifi_ap.atm`, and
-`app/wifi_espnow.atm`.
+Manual board test programs are provided in `app/tst/`:
+`app/tst/wifi_scan.atm`, `app/tst/wifi_sta.atm`, `app/tst/wifi_ap.atm`, and
+`app/tst/wifi_espnow.atm`. With two boards, one program on each:
+`app/tst/pair_espnow_ping.atm` and `app/tst/pair_espnow_pong.atm`
+(ESP-NOW), `app/tst/pair_wifi_sta.atm` and `app/tst/pair_wifi_ap.atm`
+(Wi-Fi with no router, and ESP-NOW on its channel).
 
 ### Sleep (`env/sleep.atm`)
 
@@ -153,8 +156,8 @@ Atmos tasks resume where they left off). Multiple wakeup sources
   [reason="sleep"]` come after `:sleep.wake`, and the program starts the
   radios again (`wifi.connect`, `espnow.init`), as it reconnects.
 
-Manual board test programs are provided in `app/`: `app/sleep_deep.atm` and
-`app/sleep_light.atm`. On the host, `tst/radio.atm` tests the radios
+Manual board test programs are provided in `app/tst/`: `app/tst/sleep_deep.atm` and
+`app/tst/sleep_light.atm`. On the host, `tst/radio.atm` tests the radios
 with sleep.
 
 ## Differences from the Lua version

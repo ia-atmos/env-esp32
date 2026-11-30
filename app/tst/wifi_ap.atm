@@ -5,10 +5,10 @@
 ;; phone or laptop to exercise the events.
 ;;
 ;; Build & flash:
-;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/wifi_ap.atm build flash monitor
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/wifi_ap.atm build flash monitor
 
-include "../env/wifi.atm"
-include "../env/debug.atm"
+include "../../env/wifi.atm"
+include "../../env/debug.atm"
 
 val AP_SSID = "Atmos-ESP32-AP"
 val AP_PASS = "atmos1234"

@@ -1,13 +1,13 @@
 ;; Manual test with two boards, ESP-NOW: this board pings, the other runs
-;; app/pair_espnow_pong.atm and echoes each ping back.
+;; app/tst/pair_espnow_pong.atm and echoes each ping back.
 ;;
 ;; Every second it broadcasts "PING <n> <time>", and prints each echo with
 ;; its round trip. A ping with no pong after it was lost.
 ;;
-;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/pair_espnow_ping.atm build
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_espnow_ping.atm build
 ;;   idf.py -p /dev/ttyUSB0 flash monitor
 
-include "../env/espnow.atm"
+include "../../env/espnow.atm"
 
 espnow.init()
 print("ping | MAC:", espnow.get_mac(), "| channel:", espnow.get_channel())

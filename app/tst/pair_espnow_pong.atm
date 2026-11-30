@@ -1,10 +1,10 @@
 ;; Manual test with two boards, ESP-NOW: this board echoes each ping of
-;; app/pair_espnow_ping.atm (running on the other board) back to it.
+;; app/tst/pair_espnow_ping.atm (running on the other board) back to it.
 ;;
-;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/pair_espnow_pong.atm build
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_espnow_pong.atm build
 ;;   idf.py -p /dev/ttyUSB1 flash monitor
 
-include "../env/espnow.atm"
+include "../../env/espnow.atm"
 
 espnow.init()
 print("pong | MAC:", espnow.get_mac(), "| channel:", espnow.get_channel())

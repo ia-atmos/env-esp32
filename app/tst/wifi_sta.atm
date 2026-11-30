@@ -5,10 +5,10 @@
 ;; retries 5 seconds after any disconnect.
 ;;
 ;; Build & flash:
-;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/wifi_sta.atm build flash monitor
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/wifi_sta.atm build flash monitor
 
-include "../env/wifi.atm"
-include "../env/debug.atm"
+include "../../env/wifi.atm"
+include "../../env/debug.atm"
 
 val SSID = "YOUR_SSID"
 val PASS = "YOUR_PASSWORD"
