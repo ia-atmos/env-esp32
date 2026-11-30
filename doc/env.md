@@ -3,8 +3,9 @@
 The environment `env/esp32.atm` connects an Atmos program, compiled to C
 by [ia-atmos/lang](https://github.com/ia-atmos/lang), to the ESP32. It
 replaces the Lua implementation (`lua/esp32/`, documented in
-[api.md](api.md)), with the same modules, functions and events, except
-for the differences listed at the end.
+[lua/api.md](lua/api.md)), with the same modules, functions and events,
+except for the differences listed at the end. The reference of every
+function and event of this version is [api.md](api.md).
 
 A program includes the modules it uses (each includes the core
 `env/esp32.atm`), and only their drivers are linked:
@@ -69,7 +70,7 @@ links the Wi-Fi stack, and its image is about 980 KB.
 | `sleep` | `deep(duration\|options)`, `light(duration\|options)`, `cause`, `causes`, `wakeup_pins`, `reset_reason`, `rtc_put_int`/`rtc_get_int`, `rtc_put_bool`/`rtc_get_bool`, `rtc_put_string`/`rtc_get_string`, `rtc_is_key`, `rtc_remove`, `rtc_clear` | `:sleep.before [mode,duration,time]`, `:sleep.wake [cause,causes,pins,slept,time]` |
 | `debug` | `meminfo` (heap, stack, static RAM, flash), tasks `Mem` (prints RAM, heap, stack and flash, used of total, each second) and `Fps` | |
 
-The arguments and the results are those of [api.md](api.md). An invalid
+The arguments, the results and the events are in [api.md](api.md). An invalid
 argument, or a failure of ESP-IDF, raises an error with a message such
 as `gpio.write : GPIO pin 34 cannot be used as output`, which `catch`
 takes.

@@ -7,7 +7,7 @@ on the ESP32. It holds two implementations:
 |---|---|---|
 | State | replaces the Lua one; tested on the host, builds for the board, not yet run on it | runs on the board |
 | Programs | `app/init.atm`, `app/ultrat.atm`, `app/wifi_*.atm`, `app/sleep_*.atm` | `atm/init.atm`, `atm/ultrat/` |
-| Environment | `env/esp32.atm` and one module per driver, over `drv/` ([doc/env.md](doc/env.md)) | `lua/esp32/*.lua` over `main/*.c` ([doc/api.md](doc/api.md)) |
+| Environment | `env/esp32.atm` and one module per driver, over `drv/` ([doc/env.md](doc/env.md)) | `lua/esp32/*.lua` over `main/*.c` ([doc/lua/api.md](doc/lua/api.md)) |
 | Build | `make test` (host), `cd esp32 && idf.py build` (board) | `idf.py build` at the root |
 
 The Lua implementation is removed once the C one runs on the board.
@@ -21,7 +21,8 @@ make test                               # tst/*.atm and app/*.atm, on the host
 cd esp32 && idf.py -p /dev/ttyUSB0 build flash monitor
 ```
 
-See [doc/env.md](doc/env.md) for the modules, the differences from the
+See [doc/api.md](doc/api.md) for the functions and events of the
+modules, [doc/env.md](doc/env.md) for the layers, the differences from the
 Lua version, and the tests on the host, and [doc/board.md](doc/board.md)
 for what to check on the board.
 
@@ -31,7 +32,7 @@ for what to check on the board.
 
 ## API Documentation
 For the complete API signature reference, list of hardware functions, event payloads, and code examples, see:
-👉 **[ESP32 Atmos API Reference](doc/api.md)**
+👉 **[ESP32 Atmos API Reference (Lua)](doc/lua/api.md)**
 
 ---
 
@@ -90,7 +91,7 @@ Before building the project, you must clone the Lua 5.5 compatible ports and con
 │   └── lua-atmos/          # Atmos Lua runtime repository
 ├── compile_lua.py          # Host tool cross-compiling Atmos/Lua to 32-bit bytecode
 ├── doc/
-│   └── api.md              # Complete Atmos C/Lua API specification
+│   └── lua/api.md          # Complete Atmos Lua API specification
 ├── partitions.csv          # Custom partition table (2MB App + 1.92MB LittleFS)
 └── sdkconfig.defaults      # Pre-tuned memory and compiler configurations
 ```
