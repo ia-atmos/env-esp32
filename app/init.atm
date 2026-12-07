@@ -9,8 +9,8 @@ include "../env/gpio.atm"
 include "../env/ir.atm"
 include "../env/debug.atm"
 
-spawn debug.Mem()
-spawn debug.Fps()
+spawn debug.Mem(1s)
+spawn debug.Fps(1s)
 
 ir.start(15)
 

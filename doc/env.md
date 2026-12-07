@@ -32,7 +32,7 @@ $ cd esp32 && idf.py build flash monitor    # the board (ESP-IDF v6)
 | Environment | `env/esp32.atm` | the one environment of the board: the clock and the events of all drivers |
 | Modules | `env/<module>.atm` | functions in Atmos; native literals call the drivers |
 | Drivers | `drv/drv.h` | plain C, no Lua and no Atmos; a failure is a message |
-| Board | `drv/esp32/*.c`, `esp32/` | ESP-IDF: GPIO, LEDC, ADC, RMT, ESP-NOW, Wi-Fi, Sleep/RTC, NVS |
+| Board | `drv/esp32/*.c`, `esp32/` | ESP-IDF: GPIO, LEDC, ADC, RMT, ESP-NOW, Wi-Fi, BLE (NimBLE), Sleep/RTC, NVS |
 | Host | `drv/host/host.c`, `Makefile` | a simulation with a virtual clock and scripted input |
 
 There is one environment. Its step waits until the nearest timer of the
@@ -41,14 +41,14 @@ passed; then it emits the events that the drivers queued, in the order
 they happened, whatever driver queued them (each driver adds a source in
 `drv/src.c`, and the oldest event of all goes first). On the board the
 wait blocks on a semaphore that the interrupts give, so the CPU idles
-between events. A module with events (`gpio`, `ir`, `espnow`, `wifi`) registers
+between events. A module with events (`gpio`, `ir`, `espnow`, `wifi`, `ble`) registers
 in `esp32.drain` the function that emits the oldest event of its driver.
 
 When the program ends, also with an error, the `quit` of the environment
 stops each module that holds a resource, in the reverse order of
 inclusion: `espnow.stop` (with `reason="quit"`), `wifi.stop` (the radio
-turns off), `preferences.close` (which commits what is pending), and
-`ir.stop`. Since `quit` runs after the variables of the program are
+turns off), `ble.stop`, `preferences.close` (which commits what is
+pending), and `ir.stop`. Since `quit` runs after the variables of the program are
 released, these stops are kept in C (`esp_quit_add` in
 `env/esp32.atm`), not in an Atmos table. `gpio` has no stop: it only
 configures pins.
@@ -68,6 +68,7 @@ links the Wi-Fi stack, and its image is about 980 KB.
 | `wifi` | `connect(ssid [,password [,options]])`, `disconnect`, `stop`, `scan([options])`, `start_ap(ssid [,password [,options]])`, `stop_ap`, `status`, `info`, `get_mac`, `get_channel` | `:wifi.connected [ssid,bssid,channel,time]`, `:wifi.disconnected [ssid,bssid,reason,time]`, `:wifi.got_ip [ip,netmask,gateway,changed,time]`, `:wifi.lost_ip [time]`, `:wifi.scan [aps,status,time]`, `:wifi.ap.connected [mac,aid,time]`, `:wifi.ap.disconnected [mac,aid,reason,time]`, `:wifi.ap.sta_ip [mac,ip,time]` |
 | `preferences` | `open`/`begin`, `close`, `commit`, `put_int`, `get_int`, `put_bool`, `get_bool`, `put_string`, `get_string`, `is_key`, `remove`, `clear` | |
 | `sleep` | `deep(duration\|options)`, `light(duration\|options)`, `cause`, `causes`, `wakeup_pins`, `reset_reason`, `rtc_put_int`/`rtc_get_int`, `rtc_put_bool`/`rtc_get_bool`, `rtc_put_string`/`rtc_get_string`, `rtc_is_key`, `rtc_remove`, `rtc_clear` | `:sleep.before [mode,duration,time]`, `:sleep.wake [cause,causes,pins,slept,time]` |
+| `ble` | `start([config])`, `stop`, `advertise([options])`, `stop_advertise`, `set`, `get`, `disconnect`, `get_mac`, `scan([options])`, `stop_scan`, `stats`, `connect(addr [,options])`, `services`, `read`, `write`, `subscribe`, `unsubscribe` | `:ble.connected [conn,addr,role,time]`, `:ble.disconnected [conn,addr,role,reason,time]`, `:ble.write [conn,uuid,data,time]`, `:ble.subscribe [conn,uuid,notify,indicate,time]`, `:ble.mtu [conn,mtu,time]`, `:ble.adv [addr,rssi,name,uuids,data,connectable,time]`, `:ble.scan [status,time]`, `:ble.client.read [conn,uuid,data,status,time]`, `:ble.client.write [conn,uuid,status,time]`, `:ble.client.subscribe [conn,uuid,on,status,time]`, `:ble.client.notify [conn,uuid,data,indication,time]` |
 | `debug` | `meminfo` (heap, stack, static RAM, flash), tasks `Mem([period])` (prints RAM, heap, stack and flash, used of total, at each period: a duration or an event, 1s by default) and `Fps([period])` | |
 
 The arguments, the results and the events are in [api.md](api.md). An invalid
@@ -124,6 +125,31 @@ Manual board test programs are provided in `app/tst/`:
 `app/tst/pair_espnow_ping.atm` and `app/tst/pair_espnow_pong.atm`
 (ESP-NOW), `app/tst/pair_wifi_sta.atm` and `app/tst/pair_wifi_ap.atm`
 (Wi-Fi with no router, and ESP-NOW on its channel).
+
+### BLE (`env/ble.atm`)
+
+`ble` makes the board a BLE peripheral (a GATT server, declared once in
+`ble.start`), advertises, scans, and connects to peripherals as a
+central (a GATT client: `ble.connect` discovers the services of the
+peer before `:ble.connected`; reads, writes and subscriptions run one at
+a time per connection, in order). The values of the
+characteristics live in the driver (`drv/esp32/ble.c`, over NimBLE): the
+host of NimBLE answers the reads of a client in its own task, at once,
+which the program, between its steps, could not; writes, subscriptions
+and connections come as events. As every module, `ble.stop` tells the
+program of all it ends, and sleep and the end of the program call it.
+
+The build has Bluetooth on (`esp32/sdkconfig.defaults`: NimBLE, BLE only,
+no pairing); a program that does not include `env/ble.atm`
+does not link it, and `drv/esp32/main.c` gives the memory reserved for the
+controller back to the heap at boot. An `esp32/sdkconfig` made before
+BLE has Bluetooth off: delete it once, so that the defaults apply.
+
+Manual board test programs: `app/tst/ble_peripheral.atm` (with a phone
+app such as nRF Connect), and, with two boards,
+`app/tst/pair_ble_adv.atm` and `app/tst/pair_ble_scan.atm` (advertise
+and scan), `app/tst/ble_peripheral.atm` and `app/tst/pair_ble_central.atm`
+(connect).
 
 ### Sleep (`env/sleep.atm`)
 
@@ -236,6 +262,13 @@ line per input:
 500   wifi ap_connected de:ad:be:ef:00:01 1             # client joined SoftAP
 520   wifi ap_sta_ip de:ad:be:ef:00:01 192.168.4.2      # SoftAP client got IP
 600   wifi ap_disconnected de:ad:be:ef:00:01 1 8        # client left SoftAP
+100   ble connect 1 aa:bb:cc:dd:ee:01                   # a central connects
+300   ble write 1 6e400002-b5a3-f393-e0a9-e50e24dcca9e 1   # it writes
+250   ble subscribe 1 6e400003-b5a3-f393-e0a9-e50e24dcca9e 1 0
+400   ble disconnect 1 0x13                             # it leaves
+1500  ble adv 11:22:33:44:55:66 -60 1 name=thermo data=T21   # heard by a scan
+0     ble peer aa:bb:cc:dd:ee:10 180f 2a19 rn d         # a peripheral for ble.connect
+1500  ble notify aa:bb:cc:dd:ee:10 2a19 c               # it notifies
 0     sleep reset deepsleep                             # boot reset reason
 0     sleep cause ext1                                  # boot wakeup cause
 0     sleep wakeup_pin 32                               # ext1 wakeup pin

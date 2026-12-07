@@ -371,7 +371,10 @@ void        drv_rtc_clear    (void);
 #define DRV_BLE_UUID_MAX   37       // "6e400001-b5a3-f393-e0a9-e50e24dcca9e" + NUL
 #define DRV_BLE_NAME_MAX   29       // the name of the device
 #define DRV_BLE_ADV_UUIDS  4        // UUIDs advertised, and reported per advertisement
-#define DRV_BLE_CONN_MAX   3        // connections at once
+#define DRV_BLE_CONN_MAX   3        // connections at once, of both roles
+#define DRV_BLE_PEER_SVC_MAX  8     // services discovered on a peer (central)
+#define DRV_BLE_PEER_CHR_MAX  24    // characteristics discovered on a peer
+#define DRV_BLE_OPS_MAX    4        // requests queued on a connection (central)
 
 // the properties of a characteristic
 #define DRV_BLE_F_READ      1
@@ -388,25 +391,36 @@ typedef enum {
     DRV_BLE_MTU,                    // the MTU of a connection was negotiated
     DRV_BLE_ADV,                    // an advertisement was heard (a scan)
     DRV_BLE_SCAN_DONE,              // a scan ended
+    // the board as a central (a GATT client)
+    DRV_BLE_CLIENT_READ,            // the result of drv_ble_read
+    DRV_BLE_CLIENT_WRITE,           // the result of drv_ble_write
+    DRV_BLE_CLIENT_SUBSCRIBE,       // the result of drv_ble_subscribe
+    DRV_BLE_CLIENT_NOTIFY,          // a notification (or indication) of a peer
 } drv_ble_kind_t;
 
 // Apart from drv_evt_t, which would grow by the data.
 typedef struct {
     drv_ble_kind_t kind;
     int64_t time_us;
-    int  conn;                      // CONNECTED, DISCONNECTED, WRITE, SUBSCRIBE, MTU
+    int  conn;                      // all but ADV, SCAN_DONE (DISCONNECTED: -1 if a
+                                    // connection of drv_ble_connect never came to be)
     char addr[18];                  // CONNECTED, DISCONNECTED, ADV: "aa:bb:cc:dd:ee:ff"
-    int  reason;                    // DISCONNECTED: the HCI code (0x16: by this board)
+    bool central;                   // CONNECTED, DISCONNECTED: the role of the board
+    int  reason;                    // DISCONNECTED: the HCI code (0x16: by this board,
+                                    // 0x3e: drv_ble_connect failed)
+    char uuid[DRV_BLE_UUID_MAX];    // CLIENT_*: of the characteristic of the peer
     int  chr;                       // WRITE, SUBSCRIBE: see drv_ble_chr_uuid
-    bool notify, indicate;          // SUBSCRIBE
+    bool notify, indicate;          // SUBSCRIBE; CLIENT_SUBSCRIBE: on; CLIENT_NOTIFY: indicate
     int  mtu;                       // MTU
     int  rssi;                      // ADV
     bool connectable;               // ADV
     char name[DRV_BLE_NAME_MAX+1];  // ADV ("" if none)
     char uuids[DRV_BLE_ADV_UUIDS][DRV_BLE_UUID_MAX];    // ADV
     int  nuuids;                    // ADV
-    const char* status;             // SCAN_DONE: "done", "stopped" or "fail" (static)
-    int  len;                       // WRITE: the value; ADV: the manufacturer data
+    const char* status;             // SCAN_DONE: "done", "stopped" or "fail";
+                                    // CLIENT_READ, _WRITE, _SUBSCRIBE: "success" or "fail"
+    int  len;                       // WRITE, CLIENT_READ, CLIENT_NOTIFY: the value;
+                                    // ADV: the manufacturer data
     uint8_t data[DRV_BLE_VAL_MAX];
 } drv_ble_evt_t;
 
@@ -465,6 +479,39 @@ const char* drv_ble_get_mac    (char mac[18]);
 // (SCAN_DONE "stopped"). One scan at a time.
 const char* drv_ble_scan      (const drv_ble_scan_opts_t* opts);
 const char* drv_ble_stop_scan (void);
+
+// The board as a central. drv_ble_connect connects to the peripheral at
+// `addr` and discovers its services before it queues CONNECTED (central);
+// if it fails, it queues DISCONNECTED (conn -1, reason 0x3e). It stops a
+// scan in progress (SCAN_DONE "stopped"). One attempt at a time.
+typedef struct {
+    int64_t timeout_us;             // 0: 5 s
+    bool    random;                 // a random address (else as heard in a scan,
+                                    // or public)
+} drv_ble_connect_opts_t;
+const char* drv_ble_connect (const char* addr, const drv_ble_connect_opts_t* opts);
+
+// Requests to a peer, by the UUID of its characteristic, queued on the
+// connection and run in order; each queues its CLIENT_* result. A write
+// with no response queues CLIENT_WRITE ("success") once it is sent.
+const char* drv_ble_read      (int conn, const char* uuid);
+const char* drv_ble_write     (int conn, const char* uuid, const uint8_t* v, int len,
+                               bool response);
+const char* drv_ble_subscribe (int conn, const char* uuid, bool on);
+
+// What drv_ble_connect discovered on the peer of a connection.
+typedef struct {
+    char uuid[DRV_BLE_UUID_MAX];
+    int  flags;                     // DRV_BLE_F_*
+    int  svc;                       // the index of its service
+} drv_ble_peer_chr_t;
+typedef struct {
+    int  nsvcs;
+    char svcs[DRV_BLE_PEER_SVC_MAX][DRV_BLE_UUID_MAX];
+    int  nchrs;
+    drv_ble_peer_chr_t chrs[DRV_BLE_PEER_CHR_MAX];
+} drv_ble_peer_t;
+const char* drv_ble_services (int conn, drv_ble_peer_t* out);
 
 // The UUID of the characteristic `chr`, as it was declared.
 const char* drv_ble_chr_uuid (int chr);

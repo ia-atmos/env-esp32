@@ -1,0 +1,9 @@
+# a peripheral: the battery service, and the service of app/tst/ble_peripheral.atm
+0     ble peer aa:bb:cc:dd:ee:10 180f 2a19 rn d
+0     ble peer aa:bb:cc:dd:ee:10 6e400001-b5a3-f393-e0a9-e50e24dcca9e 6e400002-b5a3-f393-e0a9-e50e24dcca9e w
+0     ble peer aa:bb:cc:dd:ee:10 6e400001-b5a3-f393-e0a9-e50e24dcca9e 6e400003-b5a3-f393-e0a9-e50e24dcca9e rn 0
+
+# connected at 1030: the notifications (the second after unsubscribe: none)
+1500  ble notify aa:bb:cc:dd:ee:10 6e400003-b5a3-f393-e0a9-e50e24dcca9e 1
+1600  ble notify aa:bb:cc:dd:ee:10 6e400003-b5a3-f393-e0a9-e50e24dcca9e 0
+2000  ble disconnect 100 0x13
