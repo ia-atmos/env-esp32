@@ -1,6 +1,7 @@
 # The component of the program: the drivers (drv/esp32/), the runtime of
-# ia-atmos/lang (rt/*.c), and the C that the compiler emits for the
-# program, which includes the modules of env/ that it uses.
+# ia-atmos/lang (src/runtime/*.c), and the C that the compiler emits for
+# the program, one file per module (the program and the modules of env/
+# that it imports).
 
 get_filename_component(REPO "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
@@ -20,13 +21,76 @@ option(ATMOS_TIME_MS "the unit of time is the millisecond" OFF)
 option(ESP32_FPS "steps as fast as possible, each emitting :debug.fps" OFF)
 set(ATMOS_PIN "" CACHE STRING "checks of pin: empty (all), unchecked, or off (pin for tasks and pools only, no collection of cycles)")
 
-file(GLOB RT_SRC "${ATMOS_LANG}/rt/*.c")
-set(APP_C "${CMAKE_CURRENT_BINARY_DIR}/app.c")
+set(RT "${ATMOS_LANG}/src/runtime")
+file(GLOB RT_SRC "${RT}/*.c")
+
+# The program as C, at configure time, so that its files (one per
+# module) are known to the build; CMake configures again when a file of
+# Atmos changes.
+set(APP_C_DIR "${CMAKE_CURRENT_BINARY_DIR}/app_c")
+set(APP_C "")
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    # the compiler, a host tool, built with the host C compiler
+    set(ATMOS "${ATMOS_LANG}/atmos")
+    execute_process(
+        COMMAND ${CMAKE_COMMAND} -E env "PATH=/usr/bin:/bin:$ENV{PATH}"
+                make -C "${ATMOS_LANG}" atmos CC=cc
+        RESULT_VARIABLE RES OUTPUT_QUIET)
+    if(NOT RES EQUAL 0)
+        message(FATAL_ERROR "the Atmos compiler did not build (${ATMOS_LANG})")
+    endif()
+
+    # The environment, with the options of the build that the compiler
+    # must know (the unit of the time literals, the bounds of numbers):
+    # env/env.atm, and an env.cfg made of the options above (env/env.cfg
+    # is the build of the host).
+    set(ENV_DIR "${CMAKE_CURRENT_BINARY_DIR}/atmos_env")
+    file(MAKE_DIRECTORY "${ENV_DIR}")
+    configure_file("${REPO}/env/env.atm" "${ENV_DIR}/env.atm" COPYONLY)
+    set(ATM_OPTS "")
+    if(ATMOS_TIME_MS)
+        list(APPEND ATM_OPTS "clock=:ms")
+    endif()
+    if(ATMOS_INT_32)
+        list(APPEND ATM_OPTS "integer=32")
+    endif()
+    if(ATMOS_REAL_FLOAT)
+        list(APPEND ATM_OPTS "float=32")
+    endif()
+    if(ATMOS_PIN STREQUAL "unchecked")
+        list(APPEND ATM_OPTS "pin=:unchecked")
+    elseif(ATMOS_PIN STREQUAL "off")
+        list(APPEND ATM_OPTS "pin=:off")
+    elseif(NOT ATMOS_PIN STREQUAL "")
+        message(FATAL_ERROR "ATMOS_PIN: expected unchecked or off, got '${ATMOS_PIN}'")
+    endif()
+    string(JOIN ", " ATM_OPTS_S ${ATM_OPTS})
+    file(WRITE "${ENV_DIR}/env.cfg.new" "[ atm = [${ATM_OPTS_S}] ]\n")
+    configure_file("${ENV_DIR}/env.cfg.new" "${ENV_DIR}/env.cfg" COPYONLY)
+
+    file(REMOVE_RECURSE "${APP_C_DIR}")
+    execute_process(
+        COMMAND "${ATMOS}" "--env=${ENV_DIR}/" "--emit=c:${APP_C_DIR}" "${ATMOS_APP}"
+        WORKING_DIRECTORY "${REPO}"
+        RESULT_VARIABLE RES
+        ERROR_VARIABLE ERR
+        OUTPUT_QUIET)
+    if(NOT RES EQUAL 0)
+        message(FATAL_ERROR "atmos: ${ATMOS_APP}:\n${ERR}")
+    endif()
+    file(GLOB APP_C "${APP_C_DIR}/*.c")
+
+    file(GLOB ENV_SRC "${REPO}/env/*.atm")
+    get_filename_component(APP_DIR "${ATMOS_APP}" DIRECTORY)
+    file(GLOB_RECURSE APP_SRC "${APP_DIR}/*.atm")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+                 ${ENV_SRC} ${APP_SRC} "${ATMOS_APP}")
+endif()
 
 idf_component_register(
     SRCS
         ${RT_SRC}
-        "${APP_C}"
+        ${APP_C}
         "${REPO}/drv/err.c"
         "${REPO}/drv/src.c"
         "${REPO}/drv/esp32/main.c"
@@ -41,9 +105,12 @@ idf_component_register(
         "${REPO}/drv/esp32/prefs.c"
         "${REPO}/drv/esp32/sleep.c"
         "${REPO}/drv/esp32/ble.c"
+        "posix/posix.c"
     INCLUDE_DIRS
         "${REPO}/drv"
-        "${ATMOS_LANG}/rt"
+        "${RT}"
+    PRIV_INCLUDE_DIRS
+        "posix"
     REQUIRES
         esp_timer esp_rom esp_driver_gpio esp_driver_ledc esp_driver_rmt
         esp_adc nvs_flash esp_wifi esp_event esp_netif
@@ -51,36 +118,14 @@ idf_component_register(
 )
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
-    # the compiler, a host tool, built with the host C compiler
-    set(ATMOS "${ATMOS_LANG}/atmos")
-    file(GLOB ATMOS_CC_SRC "${ATMOS_LANG}/src/*.c" "${ATMOS_LANG}/src/*.h")
-    add_custom_command(
-        OUTPUT "${ATMOS}"
-        COMMAND ${CMAKE_COMMAND} -E env "PATH=/usr/bin:/bin:$ENV{PATH}"
-                make -C "${ATMOS_LANG}" atmos CC=cc
-        DEPENDS ${ATMOS_CC_SRC}
-        COMMENT "Building the Atmos compiler (host)"
-    )
-
-    # the program, with the environment, as C
-    file(GLOB ENV_SRC "${REPO}/env/*.atm")
-    get_filename_component(APP_DIR "${ATMOS_APP}" DIRECTORY)
-    file(GLOB_RECURSE APP_SRC "${APP_DIR}/*.atm")
-    add_custom_command(
-        OUTPUT "${APP_C}"
-        COMMAND "${ATMOS}" -c "${ATMOS_APP}" > "${APP_C}"
-        WORKING_DIRECTORY "${REPO}"
-        DEPENDS "${ATMOS}" ${ENV_SRC} ${APP_SRC}
-        COMMENT "Compiling ${ATMOS_APP} to C"
-        VERBATIM
-    )
-    set_source_files_properties("${APP_C}" PROPERTIES GENERATED TRUE)
-
     # the generic driver of the runtime, under another name: app_main
-    # (drv/esp32/main.c) calls it; with no clock of its own (no
-    # nanosleep in newlib of ESP-IDF), since env/clock.atm is the clock
-    set_source_files_properties("${ATMOS_LANG}/rt/main.c"
-        PROPERTIES COMPILE_DEFINITIONS "main=atmos_main;ATM_NO_CLOCK")
+    # (drv/esp32/main.c) calls it
+    set_source_files_properties("${RT}/main.c"
+        PROPERTIES COMPILE_DEFINITIONS "main=atmos_main")
+    # no clock of the runtime (no nanosleep in newlib of ESP-IDF): the
+    # environment (env/env.atm) sleeps
+    set_source_files_properties("${RT}/clock.c"
+        PROPERTIES COMPILE_DEFINITIONS "ATM_NO_CLOCK")
 
     target_compile_definitions(${COMPONENT_LIB} PRIVATE A_STK_MAX=${ATMOS_STK})
     if(ATMOS_REAL_FLOAT)
@@ -93,8 +138,6 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE ATM_PIN_UNCHECKED)
     elseif(ATMOS_PIN STREQUAL "off")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE ATM_PIN_OFF)
-    elseif(NOT ATMOS_PIN STREQUAL "")
-        message(FATAL_ERROR "ATMOS_PIN: expected unchecked or off, got '${ATMOS_PIN}'")
     endif()
     if(ESP32_FPS)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE ESP32_FPS)
