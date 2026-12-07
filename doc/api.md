@@ -2,15 +2,16 @@
 
 The modules of the C version: Atmos programs compiled to C by
 [ia-atmos/lang](https://github.com/ia-atmos/lang), over the environment
-`env/esp32.atm` and the drivers of `drv/`. For the layers, the build, the
+`env/` (`env/env.atm`, given to the compiler as `--env=env/`) and the
+drivers of `drv/`. For the layers, the build, the
 numeric options and the tests on the host, see [env.md](env.md).
 
-A program includes the modules it uses; each module is a global table of
-the same name, and only the drivers of the included modules are linked:
+A program imports the modules it uses; each module gives its table to
+the `import`, and only the drivers of the imported modules are linked:
 
 ```atmos
-include "../env/gpio.atm"
-include "../env/ir.atm"
+val gpio = import "../env/gpio.atm"
+val ir   = import "../env/ir.atm"
 
 gpio.setup(2, "output")
 ir.start(15)
@@ -27,11 +28,11 @@ Conventions of every module:
   message (`wifi.connect : expected a number for options.channel`).
 * Times (`clock.now`, the `time` of the events, the `duration` of a sleep)
   are in the unit of the clock of the build: microseconds, or milliseconds
-  with `ATMOS_CLOCK=ms`. A parameter whose name says a unit (`duration_ms`,
+  with `clock=:ms` (see the numeric options in env.md). A parameter whose name says a unit (`duration_ms`,
   `glitch_ns`) keeps that unit in every build.
 * Every event is a subtag of its module, as `:gpio.change` of `:gpio`.
 * When the program ends, also with an error, the environment stops each
-  included module that holds a resource: `espnow.stop`, `wifi.stop`,
+  imported module that holds a resource: `espnow.stop`, `wifi.stop`,
   `ble.stop`, `preferences.close` and `ir.stop`.
 
 ---
@@ -78,7 +79,8 @@ Conventions of every module:
 
 ## 1. `clock`
 
-Part of the core (`env/esp32.atm`), included by every module.
+Part of the environment (`env/env.atm`): a program sees it with no
+`import`.
 
 ### `clock.now`
 * **Syntax:** `clock.now` (a field)
@@ -95,7 +97,7 @@ print("elapsed:", clock.now - start)
 
 ## 2. `gpio`
 
-`include "../env/gpio.atm"`: digital I/O, pin changes, ADC reads, and
+`val gpio = import "../env/gpio.atm"`: digital I/O, pin changes, ADC reads, and
 PWM (LEDC) with hardware fades.
 
 ### `gpio.setup`
@@ -211,7 +213,7 @@ loop {
 
 ## 3. `ir`
 
-`include "../env/ir.atm"`: one IR receiver over the RMT, which decodes
+`val ir = import "../env/ir.atm"`: one IR receiver over the RMT, which decodes
 NEC (standard and extended), Samsung, Sony SIRC and LG frames, and emits
 each as **[`:ir`](#ir)**. It reports frames only: the meaning of a
 command belongs to the program.
@@ -252,7 +254,7 @@ Decoding, compared with Arduino-IRremote (`IrReceiver.decodedIRData`):
 
 ## 4. `espnow`
 
-`include "../env/espnow.atm"`: connectionless messages between boards,
+`val espnow = import "../env/espnow.atm"`: connectionless messages between boards,
 over the Wi-Fi radio, which it shares with [`wifi`](#5-wifi). Including
 it links the Wi-Fi stack.
 
@@ -312,7 +314,7 @@ if r.status == "success" {
 
 ## 5. `wifi`
 
-`include "../env/wifi.atm"`: non-blocking Wi-Fi station (STA), SoftAP,
+`val wifi = import "../env/wifi.atm"`: non-blocking Wi-Fi station (STA), SoftAP,
 and asynchronous scans. It shares the radio with [`espnow`](#4-espnow)
 (see [env.md](env.md)).
 
@@ -415,7 +417,7 @@ mode without interrupting them; otherwise it stops.
 
 ## 6. `preferences`
 
-`include "../env/preferences.atm"`: integers, booleans and strings kept
+`val preferences = import "../env/preferences.atm"`: integers, booleans and strings kept
 in the flash (NVS), under a namespace. One namespace is open at a time,
 used through the module. Namespaces and keys have 1 to 15 characters.
 
@@ -469,7 +471,7 @@ preferences.close()
 
 ## 7. `sleep`
 
-`include "../env/sleep.atm"`: deep sleep, light sleep, the causes of a
+`val sleep = import "../env/sleep.atm"`: deep sleep, light sleep, the causes of a
 wake and of a reset, and a key-value store in RTC memory.
 
 ### `sleep.deep`
@@ -482,7 +484,7 @@ Never returns on the board.
   (Wi-Fi/ESP-NOW, PWM, RMT) may be cut off. Keep `:sleep.before` to state
   or shutdown work (e.g. `sleep.rtc_put_*`).
 * **Radios:** right after `:sleep.before` (in which they still work),
-  stops every radio that the program includes (`wifi.stop`,
+  stops every radio that the program imports (`wifi.stop`,
   `espnow.stop`), as ESP-IDF requires. Their events are lost with the
   reboot.
 * **Syntax:** `sleep.deep(duration)` or `sleep.deep(options)`
@@ -543,12 +545,12 @@ A `get_*` of an absent key gives its `default` (or `nil`).
 
 ## 8. `ble`
 
-`include "../env/ble.atm"`: BLE (NimBLE), with the board as a peripheral
+`val ble = import "../env/ble.atm"`: BLE (NimBLE), with the board as a peripheral
 (a GATT server that a phone or another device connects to), advertising,
 scanning, and the board as a central (it connects to a peripheral, and
 reads, writes and subscribes to its characteristics: a GATT client). Up
 to 3 connections at once, of both roles. Including it links the BLE
-stack; a program that does not include it gets the memory of the
+stack; a program that does not import it gets the memory of the
 Bluetooth controller back at boot.
 
 BLE has its own controller: `ble.stop` does not touch Wi-Fi or ESP-NOW,
@@ -719,7 +721,7 @@ give no result: watch `:ble.disconnected`.
 
 ## 9. `debug`
 
-`include "../env/debug.atm"`: memory and steps per second, to compare
+`val debug = import "../env/debug.atm"`: memory and steps per second, to compare
 builds on the board.
 
 ### `debug.meminfo`
@@ -753,7 +755,7 @@ counts; otherwise it counts the steps that move the time, which are few
 when nothing happens.
 
 ```atmos
-include "../env/debug.atm"
+val debug = import "../env/debug.atm"
 spawn debug.Mem(5s)         ;; every 5 seconds
 spawn debug.Fps()           ;; every second
 spawn debug.Mem(:button)    ;; at each :button

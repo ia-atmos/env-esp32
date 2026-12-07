@@ -8,7 +8,7 @@ an environment of Atmos modules (`env/`) and drivers in C (`drv/`).
 |---|---|
 | State | tested on the host; builds for the board; not yet run on it |
 | Programs | `app/init.atm`, `app/ultrat.atm`, manual tests in `app/tst/` |
-| Environment | `env/esp32.atm` and one module per driver, over `drv/` |
+| Environment | `env/env.atm` (`--env=env/`) and one module per driver, over `drv/` |
 | Build | `make test` (host), `cd esp32 && idf.py build` (board) |
 
 ## Build, test, flash

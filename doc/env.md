@@ -1,18 +1,20 @@
 # The ESP32 environment of ia-atmos/lang
 
-The environment `env/esp32.atm` connects an Atmos program, compiled to C
+The environment `env/` (its file `env/env.atm`, given to the compiler as
+`--env=env/`) connects an Atmos program, compiled to C
 by [ia-atmos/lang](https://github.com/ia-atmos/lang), to the ESP32. It
 replaced the Lua implementation (removed; see the history in
 `README.md`), with the same modules, functions and events, except for the
 differences listed at the end. The reference of every
 function and event of this version is [api.md](api.md).
 
-A program includes the modules it uses (each includes the core
-`env/esp32.atm`), and only their drivers are linked:
+A program imports the modules it uses, and only their drivers are
+linked. A module is closed: it sees its own names and those of the
+environment (`clock`, `esp32`), and gives its table to the `import`:
 
 ```
-include "../env/gpio.atm"
-include "../env/ir.atm"
+val gpio = import "../env/gpio.atm"
+val ir   = import "../env/ir.atm"
 
 ir.start(15)
 val k = await :ir [repeat=false]
@@ -21,6 +23,7 @@ val k = await :ir [repeat=false]
 ```
 $ make -C ext/lang                          # the compiler
 $ make test                                 # the tests, on the host
+$ ext/lang/atmos --env=env/ app/init.atm    # a program, on the host
 $ cd esp32 && idf.py build flash monitor    # the board (ESP-IDF v6)
 ```
 
@@ -28,40 +31,41 @@ $ cd esp32 && idf.py build flash monitor    # the board (ESP-IDF v6)
 
 | Layer | Where | What |
 |---|---|---|
-| Program | `app/*.atm` | Atmos; includes the modules it uses |
-| Environment | `env/esp32.atm` | the one environment of the board: the clock and the events of all drivers |
-| Modules | `env/<module>.atm` | functions in Atmos; native literals call the drivers |
+| Program | `app/*.atm` | Atmos; imports the modules it uses |
+| Environment | `env/env.atm`, `env/env.cfg` | the one environment of the board: the clock and the events of all drivers; `env.cfg` is the build of the host |
+| Modules | `env/<module>.atm` | functions in Atmos, imported by the program; native literals call the drivers |
 | Drivers | `drv/drv.h` | plain C, no Lua and no Atmos; a failure is a message |
 | Board | `drv/esp32/*.c`, `esp32/` | ESP-IDF: GPIO, LEDC, ADC, RMT, ESP-NOW, Wi-Fi, BLE (NimBLE), Sleep/RTC, NVS |
 | Host | `drv/host/host.c`, `Makefile` | a simulation with a virtual clock and scripted input |
 
-There is one environment. Its step waits until the nearest timer of the
-program, or until a driver queues an event, and emits the time that
-passed; then it emits the events that the drivers queued, in the order
+There is one environment. Its `sleep` waits until the nearest timer of
+the program, or until a driver queues an event, and gives the time that
+passed, which the runtime emits; then its `step` emits the events that
+the drivers queued, in the order
 they happened, whatever driver queued them (each driver adds a source in
 `drv/src.c`, and the oldest event of all goes first). On the board the
 wait blocks on a semaphore that the interrupts give, so the CPU idles
 between events. A module with events (`gpio`, `ir`, `espnow`, `wifi`, `ble`) registers
 in `esp32.drain` the function that emits the oldest event of its driver.
 
-When the program ends, also with an error, the `quit` of the environment
-stops each module that holds a resource, in the reverse order of
-inclusion: `espnow.stop` (with `reason="quit"`), `wifi.stop` (the radio
+When the program ends, also with an error, the `finalize` of the
+environment stops each module that holds a resource, in the reverse
+order of import: `espnow.stop` (with `reason="quit"`), `wifi.stop` (the radio
 turns off), `ble.stop`, `preferences.close` (which commits what is
-pending), and `ir.stop`. Since `quit` runs after the variables of the program are
+pending), and `ir.stop`. Since `finalize` runs after the variables of the program are
 released, these stops are kept in C (`esp_quit_add` in
-`env/esp32.atm`), not in an Atmos table. `gpio` has no stop: it only
+`env/env.atm`), not in an Atmos table. `gpio` has no stop: it only
 configures pins.
 
 For `app/init.atm` (`gpio`, `ir`, `debug`, no `espnow`), the image is
-357 KB with 18 KB of static RAM; a program that also includes `espnow`
+357 KB with 18 KB of static RAM; a program that also imports `espnow`
 links the Wi-Fi stack, and its image is about 980 KB.
 
 ## Modules
 
 | Module | Functions | Events |
 |---|---|---|
-| `clock` | `clock.now` (the time since boot, in the unit of the build: µs, or ms with `ATMOS_CLOCK=ms`) | the time |
+| `clock` | `clock.now` (the time since boot, in the unit of the build: µs, or ms with `clock=:ms`) | the time |
 | `gpio` | `setup`/`mode`, `read`, `write`, `watch`, `unwatch`, `read_adc`, `setup_pwm`, `attach_pwm`, `detach_pwm`, `stop_pwm`, `write_pwm`, `fade_pwm` | `:gpio.change [pin,value,edge,time]`, `:gpio.pwm_fade_end [channel,time]` |
 | `ir` | `start(pin [,options])`, `stop`, `stats` | `:ir [protocol,address,command,raw,bits,repeat,time]` |
 | `espnow` | `init`, `stop`, `add_peer`, `send`, `get_mac`, `get_channel`, `set_channel` | `:espnow.recv [mac,data,time]`, `:espnow.send [mac,status,time]`, `:espnow.stop [reason,time]` |
@@ -90,7 +94,7 @@ return immediately and report state transitions through `:wifi.*` events
 and `:wifi`). Reconnection policy is left to the Atmos program (e.g., a
 `loop` around `watching :wifi.disconnected { ... }` with a backoff timer).
 
-`wifi` and `espnow` share the ESP32 Wi-Fi radio and can be included together:
+`wifi` and `espnow` share the ESP32 Wi-Fi radio and can be imported together:
 
 - Both initialize `esp_netif`, the default event loop, and `esp_wifi`
   idempotently in whichever order they are started.
@@ -116,7 +120,7 @@ and `:wifi`). Reconnection policy is left to the Atmos program (e.g., a
   `:espnow.stop [reason="stopped"]` (ESP-NOW has no connection, so this
   is its only sign of an end). `espnow.stop()` forgets the peers;
   `espnow.init()` starts ESP-NOW and the radio again.
-- Programs that do not include `env/wifi.atm` or `env/espnow.atm` do not
+- Programs that do not import `env/wifi.atm` or `env/espnow.atm` do not
   link the Wi-Fi stack.
 
 Manual board test programs are provided in `app/tst/`:
@@ -140,7 +144,7 @@ and connections come as events. As every module, `ble.stop` tells the
 program of all it ends, and sleep and the end of the program call it.
 
 The build has Bluetooth on (`esp32/sdkconfig.defaults`: NimBLE, BLE only,
-no pairing); a program that does not include `env/ble.atm`
+no pairing); a program that does not import `env/ble.atm`
 does not link it, and `drv/esp32/main.c` gives the memory reserved for the
 controller back to the heap at boot. An `esp32/sdkconfig` made before
 BLE has Bluetooth off: delete it once, so that the defaults apply.
@@ -176,7 +180,7 @@ Atmos tasks resume where they left off). Multiple wakeup sources
   synchronous state or shutdown work (e.g. `sleep.rtc_put_*`).
 - The radios do not survive a sleep (ESP-IDF requires them stopped before
   it). Right after `:sleep.before`, in which they still work, sleep stops
-  every radio that the program includes: each such module registers its
+  every radio that the program imports: each such module registers its
   stop in `esp32.radios`, so sleep links none that the program does not
   use. After a light sleep, `:wifi.disconnected` and `:espnow.stop
   [reason="sleep"]` come after `:sleep.wake`, and the program starts the
@@ -188,8 +192,8 @@ with sleep.
 
 ## Differences from the Lua version
 
-- There is no `require`: the program includes the modules it uses, whose
-  names are globals.
+- There is no `require`: the program imports the modules it uses, as
+  `val gpio = import "../env/gpio.atm"`, each a table.
 - A pin change is `:gpio.change` (was `"gpio"`), and the end of a fade
   `:gpio.pwm_fade_end` (was `"gpio.pwm_fade"`); both are subtags of
   `:gpio`, which awakes on either.
@@ -202,13 +206,21 @@ with sleep.
   `false` or `""`).
 - `debug.Fps` counts the steps of the clock in a second. The Lua clock
   stepped all the time; this one waits for the next timer or event, so
-  the count is low when nothing happens.
+  the count is low when nothing happens. The environment counts them
+  (the sleeps that moved the time): an `await :clock` would make the
+  board wake at every unit of the clock.
 - `pin` is a keyword of Atmos, and cannot name a variable or parameter.
 
 ## Numeric options
 
 The compiler has three build options for small targets; the runtime, the
-generated C and the drivers must be built with the same ones:
+generated C and the drivers must be built with the same ones. The
+compiler reads them from a `.cfg` (the field `atm`), not from the
+environment of the shell. The builds of this repository write them in
+the `env.cfg` of a copy of the environment: `esp32/main/CMakeLists.txt`
+in its build directory, and the `Makefile` in `build-host/env-opts/`
+(after a change of the options, `make clean`). A program built by hand
+takes them in a `.cfg` beside it, as `atm = [clock=:ms]`:
 
 | Option | Board (`idf.py -D...=ON`) | Host (`make test`) | Effect |
 |---|---|---|---|
@@ -217,7 +229,7 @@ generated C and the drivers must be built with the same ones:
 | time in milliseconds | `ATMOS_TIME_MS` | `ATMOS_CLOCK=ms` | timers, the time emitted and the `time` of the events are in ms |
 
 The checks of `pin` are an option too: `idf.py -DATMOS_PIN=unchecked`
-or `-DATMOS_PIN=off` (`ATMOS_PIN=...` on the host). With `off`, `pin`
+or `-DATMOS_PIN=off` (`atm = [pin=:unchecked]` in a `.cfg` on the host). With `off`, `pin`
 only holds tasks and pools, and cycles are not collected. For
 `app/ultrat.atm`, `off` shrinks our component from 215219 to 198269
 bytes (with the three options above too, to 161172).
