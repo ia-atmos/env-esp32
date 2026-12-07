@@ -1,0 +1,44 @@
+;; Manual test: the creation of tasks, in rounds of more and more: 10
+;; tasks, then 20, 30, ... one round each second.
+;;
+;; A round spawns its tasks in a pool, all alive at once (each awaits
+;; forever), and prints how many are alive and the memory (debug.mem: the
+;; RAM, the heap and the stack, used of total, with peaks); then the round
+;; ends, its pool and tasks are freed, and it prints the memory again: the
+;; heap used should come back to the same value round after round (if it
+;; grows, something leaks).
+;;
+;; With no memory left, the runtime does not raise an error: it allocates
+;; a task with an unchecked calloc (ext/lang/rt/task.c), so the board most
+;; likely panics and resets. The last round printed is then the limit.
+;; Another error of a round (caught) stops the test, printed.
+;;
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/stress_tasks.atm build
+;;   idf.py -p /dev/ttyUSB0 flash monitor
+
+val debug = import "../../env/debug.atm"
+
+task Idle () {
+    await(false)
+}
+
+print("stress tasks")
+
+val t = spawn debug.Mem(:damn)     ;; prints the memory at each :damn sent to it
+var n = 0
+loop {
+    set n = n + 10
+    val ok, err = catch true {
+        pin ts = tasks()
+        loop i in n {
+            spawn @ts Idle()
+        }
+        print("round", n, "| alive", #ts)
+        emit @t :damn
+    }
+    if ok == false {
+        print("round", n, "failed:", err)
+    }
+    until ok == false
+    await 1s
+}
