@@ -667,8 +667,14 @@ attempt at a time.
 ble.scan()
 val a = await :ble.adv [name="atmos-led"]
 ble.connect(a.addr)
-val c = await :ble.connected [addr=a.addr]
+val e = await <:ble.connected [addr=a.addr] || :ble.disconnected [addr=a.addr]>
+if e ?? :ble.disconnected {
+    print("failed to connect, reason", e.reason)
+}
 ```
+
+Await both outcomes: an `await :ble.connected` alone waits forever if
+the connection fails.
 
 ### `ble.services`
 What `ble.connect` discovered on the peer, in the shape of the
