@@ -1,9 +1,9 @@
 ;; args: an invalid field of an options table is named in the error, as
 ;; `options.channel`, and not as a position of an argument.
 
-include "../env/ir.atm"
-include "../env/wifi.atm"
-include "../env/sleep.atm"
+val ir = import "../env/ir.atm"
+val wifi = import "../env/wifi.atm"
+val sleep = import "../env/sleep.atm"
 
 print(catch true { ir.start(15, [glitch_ns="x"]) })
 print(catch true { ir.start(15, [idle_ns=true]) })

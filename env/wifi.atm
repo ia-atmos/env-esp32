@@ -24,9 +24,8 @@
 ;; connecting or connected. It turns the radio off only if ESP-NOW does
 ;; not use it. `sleep.deep` and `sleep.light` call it.
 
-include "esp32.atm"
 
-```:prelude
+```:prelude.c
 static drv_wifi_evt_t esp_wifi_evt;
 static char           esp_wifi_mac[18];
 static const char*    esp_wifi_st;
@@ -286,3 +285,5 @@ set esp32.drain@(`:number DRV_SRC_WIFI`) = func () {
         ])
     }
 }
+
+wifi

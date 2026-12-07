@@ -17,9 +17,8 @@
 ;;          reboots the board; query `sleep.cause()`, `sleep.causes()`,
 ;;          `sleep.wakeup_pins()`, and `sleep.reset_reason()` at boot.)
 
-include "esp32.atm"
 
-```:prelude
+```:prelude.c
 #include <string.h>
 
 static drv_sleep_cfg_t  esp_sleep_cfg;
@@ -404,3 +403,5 @@ func sleep.rtc_remove (key) {
 func sleep.rtc_clear () {
     `drv_rtc_clear();`
 }
+
+sleep

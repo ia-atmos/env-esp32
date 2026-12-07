@@ -4,7 +4,7 @@
 ;; with no await between them (results in order), the errors, the peer
 ;; that disconnects, and ble.stop (an attempt in course, a connection).
 
-include "../env/ble.atm"
+val ble = import "../env/ble.atm"
 
 val PEER = "aa:bb:cc:dd:ee:10"
 val SVC  = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"

@@ -11,8 +11,8 @@
 ;; Build & flash:
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/wifi_espnow.atm build flash monitor
 
-include "../../env/wifi.atm"
-include "../../env/espnow.atm"
+val wifi = import "../../env/wifi.atm"
+val espnow = import "../../env/espnow.atm"
 
 val SSID  = "YOUR_SSID"
 val PASS  = "YOUR_PASSWORD"

@@ -1,6 +1,6 @@
 ;; The pins of the board of ultrat, a sumo robot, and a task to blink a LED.
 
-include "../../env/gpio.atm"
+val gpio = import "../../env/gpio.atm"
 
 val board = [
     S2 = 34, S3 = 35, S4 = 32, S5 = 33, S6 = 25, S7 = 27, S8 = 14,
@@ -17,13 +17,15 @@ set board.S_FDIR = board.D26
 set board.S_DIR  = board.S8
 
 ;; Blinks `n` times, or forever if `n <= 0`.
-set board.BlinkLed = task (io, n, time_on, time_off) {
-    gpio.setup(io, "output")
+set board.BlinkLed = task (num, n, time_on, time_off) {
+    gpio.setup(num, "output")
     loop i {
-        gpio.write(io, true)
+        gpio.write(num, true)
         await(time_on)
-        gpio.write(io, false)
+        gpio.write(num, false)
         await(time_off)
         until (n > 0) && (i+1 >= n)
     }
 }
+
+board

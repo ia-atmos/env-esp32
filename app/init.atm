@@ -5,9 +5,9 @@
 ;; The same program as atm/init.atm (the Lua version), for ia-atmos/lang
 ;; with the modules of env/ that it uses.
 
-include "../env/gpio.atm"
-include "../env/ir.atm"
-include "../env/debug.atm"
+val gpio = import "../env/gpio.atm"
+val ir = import "../env/ir.atm"
+val debug = import "../env/debug.atm"
 
 spawn debug.Mem(1s)
 spawn debug.Fps(1s)

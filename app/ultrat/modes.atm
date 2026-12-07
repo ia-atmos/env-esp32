@@ -1,7 +1,7 @@
 ;; The fighting modes.
 
-include "drv8833.atm"
-include "pid.atm"
+val drv8833 = import "drv8833.atm"
+val pid     = import "pid.atm"
 
 val modes = []
 
@@ -57,3 +57,5 @@ set modes.Sharingan = task () {
 
 set modes.all = [ modes.ISeeYou, modes.Calibration, modes.Backwards,
                   modes.Whiplash, modes.Sharingan ]
+
+modes

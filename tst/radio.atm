@@ -4,9 +4,9 @@
 ;; (:wifi.scan [status="stopped"]) and disconnects the SoftAP clients,
 ;; once; a scan that fails gives [status="fail"].
 
-include "../env/sleep.atm"
-include "../env/wifi.atm"
-include "../env/espnow.atm"
+val sleep = import "../env/sleep.atm"
+val wifi = import "../env/wifi.atm"
+val espnow = import "../env/espnow.atm"
 
 spawn {
     loop {

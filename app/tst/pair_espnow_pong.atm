@@ -4,8 +4,8 @@
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_espnow_pong.atm build
 ;;   idf.py -p /dev/ttyUSB1 flash monitor
 
-include "../../env/espnow.atm"
-include "../../env/debug.atm"
+val espnow = import "../../env/espnow.atm"
+val debug = import "../../env/debug.atm"
 
 spawn debug.Mem(1s)
 

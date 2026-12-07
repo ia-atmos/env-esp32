@@ -1,7 +1,7 @@
 ;; The DRV8833 motor driver: two motors, each on two PWM channels, in slow
 ;; decay. A speed goes from -1023 (back) to 1023 (forward).
 
-include "../../env/gpio.atm"
+val gpio = import "../../env/gpio.atm"
 
 val drv8833 = []
 
@@ -50,3 +50,5 @@ set drv8833.Move = task (vl, vr, dt) {
     await(dt)
     drv8833.reset()
 }
+
+drv8833

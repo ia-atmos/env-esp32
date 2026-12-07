@@ -3,8 +3,8 @@
 ;; the end of a scan, stop_scan), the errors, and the stops (sleep, the end
 ;; of the program).
 
-include "../env/ble.atm"
-include "../env/sleep.atm"
+val ble = import "../env/ble.atm"
+val sleep = import "../env/sleep.atm"
 
 val SVC = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 val LED = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"

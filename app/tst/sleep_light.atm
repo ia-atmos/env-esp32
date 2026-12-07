@@ -7,9 +7,9 @@
 ;; Build & flash:
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/sleep_light.atm build flash monitor
 
-include "../../env/sleep.atm"
-include "../../env/gpio.atm"
-include "../../env/debug.atm"
+val sleep = import "../../env/sleep.atm"
+val gpio = import "../../env/gpio.atm"
+val debug = import "../../env/debug.atm"
 
 print("Light Sleep test | reset:", sleep.reset_reason())
 gpio.setup(0, "input_pullup")

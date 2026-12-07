@@ -1,9 +1,8 @@
 ;; Tasks that print the free memory and the steps of the clock per
 ;; second, to compare versions on the board.
 
-include "esp32.atm"
 
-```:prelude
+```:prelude.c
 static drv_meminfo_t esp_mem;
 ```
 
@@ -33,21 +32,24 @@ func debug.meminfo () {
 
 ;; Steps of the clock in each period `e` (an event or a duration, 1s by
 ;; default): with ESP32_FPS, the clock never blocks and each step emits
-;; :debug.fps; otherwise, the steps that move the time.
+;; :debug.fps; otherwise, the steps that move the time (counted by the
+;; environment: an `await :clock` would wake the board at every unit).
 task debug.Fps (e) {
     val every = if e == nil => 1s => e
     loop {
         var n = 0
+        val t0 = `:number esp_ticks`
         watching every {
             if esp32.fps {
                 loop on :debug.fps {
                     set n = n + 1
                 }
             } else {
-                loop on :clock {
-                    set n = n + 1
-                }
+                await(false)
             }
+        }
+        if !esp32.fps {
+            set n = `:number esp_ticks` - t0
         }
         print("FPS:", n)
     }
@@ -81,3 +83,5 @@ task debug.Mem (e) {
         ))
     }
 }
+
+debug

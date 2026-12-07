@@ -27,9 +27,8 @@
 ;; the end of the program call it. BLE has its own controller: it does not
 ;; stop Wi-Fi or ESP-NOW, nor do they stop it, but they share the antenna.
 
-include "esp32.atm"
 
-```:prelude
+```:prelude.c
 #include <string.h>
 
 static drv_ble_evt_t   esp_ble_evt;
@@ -517,3 +516,5 @@ set esp32.drain@(`:number DRV_SRC_BLE`) = func () {
         ])
     }
 }
+
+ble

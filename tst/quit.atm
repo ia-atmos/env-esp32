@@ -3,10 +3,10 @@
 ;; that no task catches: the preferences close (and commit), ESP-NOW and
 ;; Wi-Fi stop (the radio turns off), the IR receiver stops.
 
-include "../env/ir.atm"
-include "../env/preferences.atm"
-include "../env/wifi.atm"
-include "../env/espnow.atm"
+val ir = import "../env/ir.atm"
+val preferences = import "../env/preferences.atm"
+val wifi = import "../env/wifi.atm"
+val espnow = import "../env/espnow.atm"
 
 ir.start(15)
 preferences.open("quit")
