@@ -28,6 +28,7 @@
 #include <strings.h>
 
 #include "esp_bt.h"
+#include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -47,6 +48,7 @@
 #define HCI_FAILED  0x3e            // connection failed to be established
 #define CENTRAL     ((void*) 1)     // the argument of gap_cb for drv_ble_connect
 #define ADDR_CACHE  16              // the types of the addresses heard in scans
+#define TAG         "ble"
 
 // A program that includes env/ble.atm links this file: drv/esp32/main.c
 // then keeps the memory of the controller, which it releases otherwise.
@@ -123,6 +125,10 @@ typedef struct {
 static conn_t s_conns[DRV_BLE_CONN_MAX];       // the slots, under s_lock
 static bool   s_connecting = false;            // under s_lock: drv_ble_connect in course
 static char   s_connect_addr[18];
+// Bounds an attempt of drv_ble_connect, the discovery included, by its
+// timeout: NimBLE only bounds the connection, and a peer that does not
+// answer the discovery would hold it for the ATT timeout (30 s).
+static esp_timer_handle_t s_connect_timer = NULL;
 static ble_addr_t s_addrs[ADDR_CACHE];         // under s_lock
 static int    s_naddrs = 0;
 
@@ -369,9 +375,34 @@ static int peer_flags (uint8_t props) {
          | ((props & BLE_GATT_CHR_PROP_INDICATE) ? DRV_BLE_F_INDICATE : 0);
 }
 
-// The discovery failed: the disconnection tells the program (conn -1).
-static void disc_fail (uint16_t h) {
+// The discovery failed: the disconnection tells the program (conn -1,
+// reason HCI_FAILED). `step` and `status` (of NimBLE) go to the log.
+static void disc_fail (uint16_t h, const char* step, int status) {
+    if (status == BLE_HS_ENOTCONN) {
+        return;                         // it ended already (a timeout, the peer)
+    }
+    ESP_LOGW(TAG, "ble.connect: discovery failed (%s, status %d): disconnecting", step, status);
     (void) ble_gap_terminate(h, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+// The timeout of drv_ble_connect passed: a central connection not yet
+// announced (its discovery in course) ends; the program learns it as a
+// failed attempt. (A connection not yet made, NimBLE ends by itself.)
+static void connect_timeout (void* arg) {
+    (void) arg;
+    int h = -1;
+    lock();
+    for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+        conn_t* c = &s_conns[i];
+        if (c->used && c->central && !c->announced) {
+            h = c->handle;
+        }
+    }
+    unlock();
+    if (h >= 0) {
+        ESP_LOGW(TAG, "ble.connect: discovery timed out: disconnecting");
+        (void) ble_gap_terminate((uint16_t) h, BLE_ERR_REM_USER_CONN_TERM);
+    }
 }
 
 static void announce (conn_t* c) {
@@ -405,8 +436,9 @@ static void disc_dscs (conn_t* c) {
         if (end <= ch->val_handle) {
             continue;
         }
-        if (ble_gattc_disc_all_dscs(c->handle, ch->val_handle, end, disc_dsc_cb, NULL) != 0) {
-            disc_fail(c->handle);
+        int rc = ble_gattc_disc_all_dscs(c->handle, ch->val_handle, end, disc_dsc_cb, NULL);
+        if (rc != 0) {
+            disc_fail(c->handle, "descriptors", rc);
         }
         return;                         // disc_dsc_cb goes on
     }
@@ -417,8 +449,9 @@ static void disc_dscs (conn_t* c) {
 static void disc_chrs (conn_t* c) {
     if (c->disc < c->nsvcs) {
         psvc_t* sv = &c->svcs[c->disc];
-        if (ble_gattc_disc_all_chrs(c->handle, sv->start, sv->end, disc_chr_cb, NULL) != 0) {
-            disc_fail(c->handle);
+        int rc = ble_gattc_disc_all_chrs(c->handle, sv->start, sv->end, disc_chr_cb, NULL);
+        if (rc != 0) {
+            disc_fail(c->handle, "characteristics", rc);
         }
         return;                         // disc_chr_cb goes on
     }
@@ -440,7 +473,7 @@ static int disc_dsc_cb (uint16_t h, const struct ble_gatt_error* err,
         c->disc++;
         disc_dscs(c);
     } else {
-        disc_fail(h);
+        disc_fail(h, "descriptors", err->status);
     }
     return 0;
 }
@@ -465,7 +498,7 @@ static int disc_chr_cb (uint16_t h, const struct ble_gatt_error* err,
         c->disc++;
         disc_chrs(c);
     } else {
-        disc_fail(h);
+        disc_fail(h, "characteristics", err->status);
     }
     return 0;
 }
@@ -487,18 +520,22 @@ static int disc_svc_cb (uint16_t h, const struct ble_gatt_error* err,
         c->disc = 0;
         disc_chrs(c);
     } else {
-        disc_fail(h);
+        disc_fail(h, "services", err->status);
     }
     return 0;
 }
 
 static void disc_start (uint16_t h) {
-    if (ble_gattc_disc_all_svcs(h, disc_svc_cb, NULL) != 0) {
-        disc_fail(h);
+    int rc = ble_gattc_disc_all_svcs(h, disc_svc_cb, NULL);
+    if (rc != 0) {
+        disc_fail(h, "services", rc);
     }
 }
 
 static int mtu_cb (uint16_t h, const struct ble_gatt_error* err, uint16_t mtu, void* arg) {
+    if (err->status != 0) {
+        ESP_LOGW(TAG, "ble.connect: MTU exchange failed (status %d)", err->status);
+    }
     disc_start(h);                      // with the MTU negotiated or not
     return 0;
 }
@@ -666,6 +703,9 @@ static int gap_cb (struct ble_gap_event* ev, void* arg) {
                 e->central = c->central;
                 if (!c->announced) {
                     e->conn = -1;       // the program never saw it
+                    if (c->central) {
+                        e->reason = HCI_FAILED;     // a failed drv_ble_connect
+                    }
                 }
                 c->used = false;
             }
@@ -1232,6 +1272,14 @@ const char* drv_ble_connect (const char* addr, const drv_ble_connect_opts_t* o) 
     s_connecting = true;
     snprintf(s_connect_addr, sizeof(s_connect_addr), "%s", addr);
     unlock();
+    if (s_connect_timer == NULL) {
+        esp_timer_create_args_t args = { .callback=connect_timeout, .name="ble_connect" };
+        (void) esp_timer_create(&args, &s_connect_timer);
+    }
+    if (s_connect_timer != NULL) {
+        (void) esp_timer_stop(s_connect_timer);     // of an earlier attempt
+        (void) esp_timer_start_once(s_connect_timer, (uint64_t) ms * 1000);
+    }
     int rc = ble_gap_connect(s_own, &peer, ms, NULL, gap_cb, CENTRAL);
     if (rc != 0) {
         lock();

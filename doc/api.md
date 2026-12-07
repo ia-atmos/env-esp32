@@ -660,7 +660,9 @@ attempt at a time.
 * **Syntax:** `ble.connect(addr [, options])`
 * **Arguments:**
   * `addr`: `string`, as the `addr` of **[`:ble.adv`](#ble)**.
-  * `options.timeout`: a clock duration (default `5s`).
+  * `options.timeout`: a clock duration (default `5s`), for the connection
+    and the discovery together: a peer that connects and does not answer
+    the discovery fails at the timeout too.
   * `options.random`: `boolean`, a random address (default: as heard in a
     scan, else public).
 
