@@ -7,8 +7,10 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # the program runs in app_main: the runtime recurses on the C stack
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=16384
 
-# 1 ms ticks: the clock waits in ticks (drv/esp32/clock.c)
+# 1 ms FreeRTOS ticks and ISR-dispatched esp_timer for microsecond-precision
+# waits without busy waiting (drv/esp32/clock.c)
 CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD=y
 
 # BLE (env/ble.atm): NimBLE, BLE only, as a peripheral, an observer and a
 # central (no pairing). A program that does not include

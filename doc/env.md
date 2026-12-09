@@ -39,9 +39,9 @@ There is one environment. Its step waits until the nearest timer of the
 program, or until a driver queues an event, and emits the time that
 passed; then it emits the events that the drivers queued, in the order
 they happened, whatever driver queued them (each driver adds a source in
-`drv/src.c`, and the oldest event of all goes first). On the board the
-wait blocks on a semaphore that the interrupts give, so the CPU idles
-between events. A module with events (`gpio`, `ir`, `espnow`, `wifi`, `ble`) registers
+`drv/src.c`, and the oldest event of all goes first). On the board the wait arms a one-shot `esp_timer` (microsecond resolution,
+ISR-dispatched, no busy waiting) and blocks on a semaphore that the timer
+and driver interrupts give, so the CPU idles between events. A module with events (`gpio`, `ir`, `espnow`, `wifi`, `ble`) registers
 in `esp32.drain` the function that emits the oldest event of its driver.
 
 When the program ends, also with an error, the `quit` of the environment

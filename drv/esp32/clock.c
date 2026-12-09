@@ -1,12 +1,15 @@
 // The clock on the ESP32: drv/drv.h over esp_timer and FreeRTOS.
 //
 // A wait blocks on a binary semaphore, which the drivers give when they
-// queue an event (also from an interrupt), with the time to the nearest
-// timer of the program as the timeout. While it blocks, the idle task
-// runs and feeds the watchdog.
+// queue an event (also from an interrupt), and which a one-shot
+// esp_timer gives when the time to the nearest timer of the program
+// passes. There is no busy waiting, and waits are not snapped to
+// FreeRTOS ticks: while blocked, the idle task runs and feeds the
+// watchdog.
 
+#include "sdkconfig.h"
 #include "esp_attr.h"
-#include "esp_rom_sys.h"
+#include "esp_err.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -14,11 +17,41 @@
 
 #include "drv.h"
 
-static SemaphoreHandle_t s_wake = NULL;
+static SemaphoreHandle_t  s_wake  = NULL;
+static esp_timer_handle_t s_timer = NULL;
+
+static void IRAM_ATTR timer_cb (void* arg) {
+    (void) arg;
+    if (s_wake == NULL) {
+        return;
+    }
+#ifdef CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(s_wake, &woken);
+    if (woken == pdTRUE) {
+        esp_timer_isr_dispatch_need_yield();
+    }
+#else
+    xSemaphoreGive(s_wake);
+#endif
+}
 
 void drv_clock_init (void) {
     if (s_wake == NULL) {
         s_wake = xSemaphoreCreateBinary();
+    }
+    if (s_timer == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback        = timer_cb,
+            .arg             = NULL,
+#ifdef CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
+            .dispatch_method = ESP_TIMER_ISR,
+#else
+            .dispatch_method = ESP_TIMER_TASK,
+#endif
+            .name            = "atmos_clk",
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&args, &s_timer));
     }
 }
 
@@ -73,13 +106,13 @@ int64_t drv_clock_wait (int64_t max_us) {
     if (max_us < 0) {
         xSemaphoreTake(s_wake, portMAX_DELAY);
     } else if (max_us > 0) {
-        int64_t tick_us = 1000000 / configTICK_RATE_HZ;
-        TickType_t ticks = (TickType_t) ((max_us + tick_us - 1) / tick_us);
-        if (xSemaphoreTake(s_wake, ticks) != pdTRUE && max_us < tick_us) {
-            // less than a tick: the rest, busy
-            int64_t left = max_us - (esp_timer_get_time() - t0);
-            if (left > 0) {
-                esp_rom_delay_us((uint32_t) left);
+        if (s_timer == NULL) {
+            drv_clock_init();
+        }
+        if (xSemaphoreTake(s_wake, 0) != pdTRUE) {
+            if (esp_timer_start_once(s_timer, (uint64_t) max_us) == ESP_OK) {
+                xSemaphoreTake(s_wake, portMAX_DELAY);
+                (void) esp_timer_stop(s_timer);
             }
         }
     }
