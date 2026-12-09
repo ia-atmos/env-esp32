@@ -1,0 +1,119 @@
+;; Manual board test: microsecond-resolution esp_timer clock (no busy waiting).
+;;
+;; Measures:
+;;   1. Actual wakeup time (min/avg/max us) for sub-ms and 1ms awaits
+;;      -> reveals the real non-busy-waiting reaction floor on the ESP32.
+;;   2. A 1 kHz (1ms) control loop doing 8 ADC reads per step.
+;;   3. An 8-channel mux-style scan doing 8x await(10) + ADC reads per step.
+;;   4. Concurrent BOOT button (GPIO 0) wakeup latency while a 1 kHz loop runs.
+;;
+;; Build & flash (requires default microsecond clock, not ATMOS_TIME_MS):
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/clock_us.atm build flash monitor
+
+include "../../env/gpio.atm"
+
+print("=== esp_timer clock benchmark (no busy waiting) ===")
+if 1ms < 1000 {
+    print("WARNING: built with ATMOS_TIME_MS; rebuild without it for us timing")
+}
+
+task BenchAwait (target, n) {
+    var lo = 999999999
+    var hi = 0
+    var sum = 0
+    await(1ms)
+    var prev = clock.now
+    loop i in n {
+        await(target)
+        val now = clock.now
+        val dt = now - prev
+        set prev = now
+        if dt < lo { set lo = dt }
+        if dt > hi { set hi = dt }
+        set sum = sum + dt
+    }
+    print(string.format("  await(%4d us) x%d -> min=%4d  avg=%.1f  max=%4d us",
+                        target, n, lo, sum / n, hi))
+}
+
+print("[1] Reaction floor & sub-ms awaits:")
+loop _, d in [10, 50, 100, 250, 500, 1000] {
+    await BenchAwait(d, 200)
+}
+
+print("[2] 1 kHz loop with 8x ADC reads on GPIO 36 (1000 steps = 1s):")
+var lo = 999999999
+var hi = 0
+var sum = 0
+await(1ms)
+val t_start = clock.now
+var prev = t_start
+loop i in 1000 {
+    var acc = 0
+    loop ch in 8 {
+        set acc = acc + gpio.read_adc(36)
+    }
+    await(1ms)
+    val now = clock.now
+    val dt = now - prev
+    set prev = now
+    if dt < lo { set lo = dt }
+    if dt > hi { set hi = dt }
+    set sum = sum + dt
+}
+print(string.format("  1kHz + 8xADC -> min=%4d  avg=%.1f  max=%4d us | total=%.1f ms",
+                    lo, sum / 1000, hi, (clock.now - t_start) / 1000))
+
+print("[3] 8-channel mux scan with await(10) per channel (100 scans):")
+set lo = 999999999
+set hi = 0
+set sum = 0
+await(1ms)
+loop i in 100 {
+    val s0 = clock.now
+    var acc = 0
+    loop ch in 8 {
+        await(10)
+        set acc = acc + gpio.read_adc(36)
+    }
+    val scan_us = clock.now - s0
+    if scan_us < lo { set lo = scan_us }
+    if scan_us > hi { set hi = scan_us }
+    set sum = sum + scan_us
+    await(1ms)
+}
+print(string.format("  8x(await(10)+ADC) -> min=%4d  avg=%.1f  max=%4d us",
+                    lo, sum / 100, hi))
+
+print("[4] Continuous 1 kHz loop + BOOT button (GPIO 0) wakeup latency:")
+gpio.setup(0, "input_pullup")
+gpio.watch(0, "falling")
+
+spawn {
+    loop {
+        val e = await :gpio.change [pin=0, edge="falling"]
+        print(string.format("  [BOOT] woke in %d us (event=%d now=%d)",
+                            clock.now - e.time, e.time, clock.now))
+        await(50ms)
+    }
+}
+
+var sec = 0
+loop {
+    set sec = sec + 1
+    var l = 999999999
+    var h = 0
+    var s = 0
+    var p = clock.now
+    loop i in 1000 {
+        await(1ms)
+        val n = clock.now
+        val dt = n - p
+        set p = n
+        if dt < l { set l = dt }
+        if dt > h { set h = dt }
+        set s = s + dt
+    }
+    print(string.format("  [1kHz #%d] min=%4d  avg=%.1f  max=%4d us",
+                        sec, l, s / 1000, h))
+}

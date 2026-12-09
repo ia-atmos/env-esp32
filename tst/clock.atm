@@ -1,0 +1,32 @@
+;; clock: 1 kHz loop, early wakeup on a driver event, and sub-ms awaits
+
+include "../env/gpio.atm"
+
+;; 1. 1 kHz periodic loop (5 steps of 1ms)
+val t0 = clock.now
+loop i in 5 {
+    await(1ms)
+    print(:tick, i, clock.now - t0)
+}
+
+;; 2. Early wakeup by a GPIO event during a 10ms timer (t = 5ms..15ms)
+gpio.setup(4, "input")
+gpio.watch(4, "rising")
+spawn {
+    val e = await :gpio.change [pin=4]
+    print(:wake, e.pin, e.time, clock.now)
+}
+await(10ms)
+print(:after, clock.now)
+gpio.unwatch(4)
+
+;; 3. Sub-millisecond awaits (only when the clock unit is microseconds)
+if 1ms >= 1000 {
+    val s0 = clock.now
+    await(100)
+    print(:sub100, clock.now - s0)
+    await(500)
+    print(:sub500, clock.now - s0)
+} else {
+    print(:subms, "ms_clock")
+}

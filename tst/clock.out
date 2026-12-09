@@ -1,0 +1,12 @@
+tick	0	1000
+tick	1	2000
+tick	2	3000
+tick	3	4000
+tick	4	5000
+[drv 5ms] gpio.setup 4 input
+[drv 5ms] gpio.watch 4 rising
+wake	4	7000	7000
+after	15000
+[drv 15ms] gpio.unwatch 4
+sub100	100
+sub500	600
