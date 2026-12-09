@@ -1,0 +1,47 @@
+;; Manual board test: USB Serial (UART0) interactive line console + :uart.send.
+;;
+;; Open the serial monitor and type commands (followed by Enter):
+;;   ping   -> writes "pong\n" via uart.write and logs :uart.send drain
+;;   stats  -> prints rx_bytes, tx_bytes, dropped, overflows
+;;   quit   -> writes "bye\n", awaits :uart.send, then stops UART0
+;;   <text> -> echoes the received line
+;;
+;; Build & flash:
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/uart.atm build flash monitor
+
+include "../../env/uart.atm"
+
+uart.start(0, [baud=115200, lines=true])
+print("UART0 console test ready. Type: ping | stats | quit | <anything>")
+
+spawn {
+    loop {
+        val s = await :uart.send [port=0]
+        print(string.format("[TX done] port=%d bytes=%d t=%d", s.port, s.bytes, s.time))
+    }
+}
+
+watching :uart.stop [port=0] {
+    loop {
+        val e = await :uart.recv [port=0]
+        ifs {
+            e.data == "ping" => {
+                uart.write(0, "pong\n")
+            }
+            e.data == "stats" => {
+                val st = uart.stats(0)
+                print(string.format("[STATS] rx=%d tx=%d dropped=%d ovf=%d",
+                                    st.rx_bytes, st.tx_bytes, st.dropped, st.overflows))
+            }
+            e.data == "quit" => {
+                uart.write(0, "bye\n")
+                await :uart.send [port=0]
+                uart.stop(0)
+            }
+            true => {
+                uart.write(0, "echo: " ++ e.data ++ "\n")
+            }
+        }
+    }
+}
+print("UART0 stopped cleanly.")

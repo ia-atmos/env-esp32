@@ -1,0 +1,48 @@
+;; uart: line mode, raw mode, non-blocking write + :uart.send, :uart.stop, stats, errors
+
+include "../env/uart.atm"
+
+;; Port 0: USB console in line mode; Port 1: custom pins in raw chunk mode
+uart.start(0, [baud=115200, lines=true])
+uart.start(1, [baud=9600, tx=17, rx=16])
+
+;; Write on port 0 and await :uart.send
+val w = uart.write(0, "ready\n")
+val s = await :uart.send [port=0]
+print(:sent, w, s.port, s.bytes, s.time)
+
+;; Receive assembled line on port 0 (chunks at 100ms + 120ms -> 1 line at 120ms)
+val r1 = await :uart.recv [port=0]
+print(:line1, r1.port, r1.data, r1.time)
+
+;; Receive second line on port 0 at 200ms
+val r2 = await :uart.recv [port=0]
+print(:line2, r2.port, r2.data, r2.time)
+
+;; Receive raw chunk on port 1 at 250ms
+val r3 = await :uart.recv [port=1]
+print(:raw, r3.port, r3.data, r3.time)
+
+;; Stats on port 0: "kp 0." (5) + "34\r\n\r\n" (6) + "go\n" (3) = 14 rx_bytes, 6 tx_bytes
+val st0 = uart.stats(0)
+print(:stats0, st0.rx_bytes, st0.tx_bytes, st0.dropped, st0.overflows)
+
+;; Stop port 1 -> emits :uart.stop [port=1, reason="stopped"]
+spawn {
+    val stp = await :uart.stop [port=1]
+    print(:stopped, stp.port, stp.reason, stp.time)
+}
+uart.stop(1)
+await(10ms)
+
+;; Validation errors
+val ok1, err1 = catch true { uart.start(3) }
+print(:catch, ok1, err1)
+val ok2, err2 = catch true { uart.start(0) }
+print(:catch, ok2, err2)
+val ok3, err3 = catch true { uart.start(1) }
+print(:catch, ok3, err3)
+val ok4, err4 = catch true { uart.start(1, [tx=34]) }
+print(:catch, ok4, err4)
+val ok5, err5 = catch true { uart.write(1, "x") }
+print(:catch, ok5, err5)

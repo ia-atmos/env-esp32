@@ -1,0 +1,6 @@
+# port 0 (lines=true): split across two chunks + blank line + second line
+100 uart 0 kp 0.
+120 uart 0 34\r\n\r\n
+200 uart 0 go\n
+# port 1 (lines=false): raw chunk
+250 uart 1 RAW123
