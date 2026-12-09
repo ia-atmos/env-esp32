@@ -1,0 +1,6 @@
+# simulated encoder / pulse ticks
+100 pcnt 0 50
+100 pcnt 1 100
+200 pcnt 1 200
+300 pcnt 0 80
+350 pcnt 1 500

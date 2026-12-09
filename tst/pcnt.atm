@@ -1,0 +1,45 @@
+;; pcnt: hardware pulse counter, quadrature modes, invert, watchpoints, errors
+
+include "../env/pcnt.atm"
+
+;; Quadrature units (matching sem_perna pins) and a single-pin unit on GPIO 34
+pcnt.setup(0, 21, [pin_b=22, mode="x2", pull="up", invert=true])
+pcnt.setup(1, 18, [pin_b=19, mode="x4", pull="up"])
+pcnt.setup(2, 34)
+
+;; Wait for ticks at 100ms
+await(150ms)
+print(:read, pcnt.read(0), pcnt.read(1), pcnt.read(2))
+
+;; Forward watchpoint on unit 1 (100 -> 300 crosses 250 at 200ms)
+pcnt.watch(1, 250)
+val e1 = await :pcnt.reach [unit=1]
+print(:reach1, e1.unit, e1.count, e1.time, pcnt.read(1))
+
+;; Backward watchpoint on unit 0 (-50 -> -130 crosses -100 at 300ms, invert=true)
+pcnt.watch(0, -100)
+val e0 = await :pcnt.reach [unit=0]
+print(:reach0, e0.unit, e0.count, e0.time, pcnt.read(0))
+
+;; Clear and unwatch unit 1, then verify ticks at 350ms still count with no event
+pcnt.clear(1)
+pcnt.unwatch(1)
+await(100ms)
+print(:after, pcnt.read(1))
+
+;; Stop unit 2 and check that reading it raises an error
+pcnt.stop(2)
+val ok0, err0 = catch true { pcnt.read(2) }
+print(:catch, ok0, err0)
+
+;; Validation errors
+val ok1, err1 = catch true { pcnt.setup(8, 21) }
+print(:catch, ok1, err1)
+val ok2, err2 = catch true { pcnt.setup(2, 34, [pull="up"]) }
+print(:catch, ok2, err2)
+val ok3, err3 = catch true { pcnt.setup(2, 21, [pin_b=21]) }
+print(:catch, ok3, err3)
+val ok4, err4 = catch true { pcnt.setup(2, 21, [pin_b=22, mode="both"]) }
+print(:catch, ok4, err4)
+val ok5, err5 = catch true { pcnt.setup(2, 21, [glitch_ns=20000]) }
+print(:catch, ok5, err5)

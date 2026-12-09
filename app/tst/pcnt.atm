@@ -1,0 +1,68 @@
+;; Manual board test: hardware PCNT quadrature encoders + watchpoints.
+;;
+;; Configured for sem_perna's encoder pins:
+;;   Unit 0 (Left):  A=21, B=22, x2 quadrature, pull-up, inverted
+;;   Unit 1 (Right): A=18, B=19, x2 quadrature, pull-up
+;;
+;; Spin the wheels by hand to verify direction, tick counts, mm distance, and
+;; hardware watchpoint events every 500 ticks. Press BOOT (GPIO 0) to zero.
+;;
+;; Build & flash:
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pcnt.atm build flash monitor
+
+include "../../env/pcnt.atm"
+include "../../env/gpio.atm"
+
+val STEP_TICKS  = 500
+val MM_PER_TICK = (3.14159265 * 32.0) / (7.0 * 2.0 * 51.5)
+
+pcnt.setup(0, 21, [pin_b=22, mode="x2", pull="up", invert=true])
+pcnt.setup(1, 18, [pin_b=19, mode="x2", pull="up"])
+
+var next0 = STEP_TICKS
+var next1 = STEP_TICKS
+pcnt.watch(0, next0)
+pcnt.watch(1, next1)
+
+print("PCNT quadrature test ready (L=21/22 inv, R=18/19). Press BOOT to clear.")
+
+;; Hardware watchpoint observer: re-arms every +STEP_TICKS
+spawn {
+    loop {
+        val e = await :pcnt.reach
+        print(string.format("[WATCH] unit=%d reached %d ticks (t=%d)",
+                            e.unit, e.count, e.time))
+        if e.unit == 0 {
+            set next0 = e.count + STEP_TICKS
+            pcnt.watch(0, next0)
+        } else {
+            set next1 = e.count + STEP_TICKS
+            pcnt.watch(1, next1)
+        }
+    }
+}
+
+;; BOOT button (GPIO 0) clears both counters and resets watchpoints
+gpio.setup(0, "input_pullup")
+gpio.watch(0, "falling")
+spawn {
+    loop {
+        await :gpio.change [pin=0, edge="falling"]
+        pcnt.clear(0)
+        pcnt.clear(1)
+        set next0 = STEP_TICKS
+        set next1 = STEP_TICKS
+        pcnt.watch(0, next0)
+        pcnt.watch(1, next1)
+        print("[PCNT] cleared both counters")
+        await(200ms)
+    }
+}
+
+;; Periodic readout every 500 ms
+loop on 500ms {
+    val l = pcnt.read(0)
+    val r = pcnt.read(1)
+    val dist = (l + r) * 0.5 * MM_PER_TICK
+    print(string.format("encL=%6d  encR=%6d  dist=%.1f mm", l, r, dist))
+}
