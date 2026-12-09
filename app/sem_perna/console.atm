@@ -1,0 +1,163 @@
+;; Dual console for sem_perna: USB Serial (UART0) + BLE Nordic UART Service.
+;;
+;; Idiomatic Atmos replacement for BleServerCallbacks, BleRxCallbacks,
+;; DualPrint, and LineReader from ext/sem_perna/sem_perna.ino:
+;;   - `console.log(text)` prints immediately to USB Serial and enqueues
+;;     lines for the paced, MTU-chunked BLE TX task (never blocks callers).
+;;   - `console.Run()` runs USB UART0 (lines=true) and the BLE NUS peripheral
+;;     in parallel, automatically cleaning up and re-advertising on disconnect,
+;;     and emitting `:console.line [source, line]` globally for every complete
+;;     command line from either "usb" or "ble".
+
+include "../../env/ble.atm"
+include "../../env/uart.atm"
+
+val console = [
+    BLE_NAME        = "LineFollower",
+    NUS_SVC         = "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+    NUS_RX          = "6e400002-b5a3-f393-e0a9-e50e24dcca9e",
+    NUS_TX          = "6e400003-b5a3-f393-e0a9-e50e24dcca9e",
+    BLE_MIN_GAP_MS  = 4ms,
+    BLE_QUEUE_LINES = 80,
+    RX_LINE_MAX     = 128,
+
+    ;; Live BLE link state (managed by console.Run)
+    connected  = false,
+    subscribed = false,
+    payload    = 20,        ;; MTU - 3 (updated on :ble.mtu)
+    tx_q       = [],
+]
+
+;; Prints `text` to USB Serial and, when a BLE client is subscribed, enqueues
+;; each line for paced notification (drops newest if queue is full).
+func console.log (text) {
+    val s = tostring(text)
+    print(s)
+    if console.subscribed {
+        val parts = string.split(s, "\n")
+        var added = false
+        loop _, ln in parts {
+            if #console.tx_q < console.BLE_QUEUE_LINES {
+                vector.insert(console.tx_q, ln ++ "\r\n")
+                set added = true
+            }
+        }
+        if added {
+            emit @:global (:console.tx)
+        }
+    }
+}
+
+;; Feeds a BLE write chunk into `buf`, emitting `:console.line` for every
+;; non-empty \r/\n-terminated line and returning any trailing partial line.
+func console.feed_rx (buf, chunk) {
+    var acc = buf
+    val n = #chunk
+    loop i in n {
+        val ch = string.sub(chunk, i, i)
+        if (ch == "\n") || (ch == "\r") {
+            if #acc > 0 {
+                val line = acc
+                set acc = ""
+                emit @:global (:console.line [source="ble", line=line])
+            }
+        } else {
+            if #acc < console.RX_LINE_MAX {
+                set acc = acc ++ ch
+            }
+        }
+    }
+    acc
+}
+
+;; Runs the USB UART0 console and the BLE Nordic UART peripheral forever.
+set console.Run = task () {
+    uart.start(0, [baud=115200, lines=true])
+    ble.start([
+        name = console.BLE_NAME,
+        services = [
+            [uuid=console.NUS_SVC, chars=[
+                [uuid=console.NUS_RX, write=true],
+                [uuid=console.NUS_TX, notify=true],
+            ]],
+        ],
+    ])
+
+    par {
+        ;; USB Serial RX -> :console.line
+        watching :uart.stop [port=0] {
+            loop {
+                val e = await :uart.recv [port=0]
+                emit @:global (:console.line [source="usb", line=e.data])
+            }
+        }
+    } with {
+        ;; BLE peripheral lifecycle: advertise -> session -> auto re-advertise
+        loop {
+            ble.advertise([uuids=[console.NUS_SVC]])
+            val c = await :ble.connected
+            set console.connected  = true
+            set console.subscribed = false
+            set console.payload    = 20
+            vector.clear(console.tx_q)
+            var rx_buf = ""
+
+            watching :ble.disconnected [conn=c.conn] {
+                defer {
+                    set console.connected  = false
+                    set console.subscribed = false
+                    set console.payload    = 20
+                    vector.clear(console.tx_q)
+                }
+
+                par {
+                    ;; Track negotiated MTU -> max bytes per notification
+                    loop {
+                        val m = await :ble.mtu [conn=c.conn]
+                        val p = m.mtu - 3
+                        set console.payload = ifs {
+                            p < 20  => 20
+                            p > 244 => 244
+                            true    => p
+                        }
+                    }
+                } with {
+                    ;; Track client CCCD subscription on NUS TX
+                    loop {
+                        val s = await :ble.subscribe [conn=c.conn, uuid=console.NUS_TX]
+                        set console.subscribed = s.notify
+                        if s.notify && (#console.tx_q > 0) {
+                            emit @:global (:console.tx)
+                        }
+                    }
+                } with {
+                    ;; Incoming phone writes -> line assembly -> :console.line
+                    loop {
+                        val w = await :ble.write [conn=c.conn, uuid=console.NUS_RX]
+                        set rx_buf = console.feed_rx(rx_buf, w.data)
+                    }
+                } with {
+                    ;; Paced, MTU-chunked BLE TX drainer (zero polling)
+                    loop {
+                        loop {
+                            until console.subscribed && (#console.tx_q > 0)
+                            await :console.tx
+                        }
+                        val line = vector.remove(console.tx_q, 0)
+                        var off = 0
+                        val total = #line
+                        loop {
+                            until off >= total
+                            val step = console.payload
+                            val chunk = string.sub(line, off, off + step - 1)
+                            if ble.set(console.NUS_TX, chunk) {
+                                set off = off + step
+                            }
+                            await(console.BLE_MIN_GAP_MS)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

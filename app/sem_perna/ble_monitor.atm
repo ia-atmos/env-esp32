@@ -1,0 +1,166 @@
+;; Standalone BLE + USB monitor for sem_perna (idiomatic Atmos port).
+;;
+;; Exposes the Nordic UART Service ("LineFollower") and USB Serial (UART0,
+;; 115200 baud) with sem_perna's full interactive command interface so you can
+;; test the Bluetooth terminal ("Serial Bluetooth Terminal" on Android, BLE
+;; mode) and live parameter tuning right away.
+;;
+;; Build & flash:
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/sem_perna/ble_monitor.atm build flash monitor
+
+include "../../env/sleep.atm"
+include "../../env/debug.atm"
+include "console.atm"
+
+;; Tunable parameters (defaults from ext/sem_perna/config.h)
+val PWM_MAX = 1023
+val cfg = [
+    kp            = 0.34,
+    ki            = 0.0001,
+    kd            = 0.007,
+    base_speed    = 950,
+    straight_boost = 200,
+    finish_marks  = 2,
+    fast_enabled  = true,
+    shcut1        = 99,
+    shcut2        = 99,
+    skp           = 0.27,
+    ski           = 0.0001,
+    skd           = 0.008,
+    state         = "Idle",
+]
+
+func clamp (v, lo, hi) {
+    ifs {
+        v < lo => lo
+        v > hi => hi
+        true   => v
+    }
+}
+
+func straight_speed () {
+    val s = cfg.base_speed + cfg.straight_boost
+    if s > PWM_MAX => PWM_MAX => s
+}
+
+func print_help () {
+    console.log("Commands:")
+    console.log("  kp <v>  ki <v>  kd <v>  v <speed>   set PID gains / base speed")
+    console.log("  vs <v>                              straights run at base + v")
+    console.log("  fm <n>                              number of finish marks")
+    console.log("  map | remap | fast <0/1>            show map / map again / use map")
+    console.log("  shcut1 <n>  shcut2 <n>              shortcut between left marks n1..n2 (99 = off)")
+    console.log("  skp <v>  ski <v>  skd <v>           gains used inside the shortcut")
+    console.log("  go | stop | cal                     run control")
+    console.log("  s | c | e | g | gz | gcal           sensors / cal / encoders / gyro")
+    console.log("  r | p | mem | help                  reset reason / params / memory / help")
+}
+
+func print_params () {
+    console.log(string.format("Kp=%.4f Ki=%.5f Kd=%.4f baseSpeed=%d",
+                              cfg.kp, cfg.ki, cfg.kd, cfg.base_speed))
+    console.log(string.format("straights=base+%d (%d) finishMarks=%d fast=%s state=%s",
+                              cfg.straight_boost, straight_speed(),
+                              cfg.finish_marks,
+                              if cfg.fast_enabled => "on" => "off",
+                              cfg.state))
+    console.log(string.format("shortcut: left marks %d..%d  Kp=%.4f Ki=%.5f Kd=%.4f",
+                              cfg.shcut1, cfg.shcut2, cfg.skp, cfg.ski, cfg.skd))
+}
+
+func print_reset_reason () {
+    val r = sleep.reset_reason()
+    console.log("Reset reason: " ++ r)
+}
+
+func print_mem () {
+    val m = debug.meminfo()
+    console.log(string.format("[MEM] Heap free %.1f/%.1f KB | Stack peak %.1f/%.1f KB",
+                              m.heap_free / 1024, m.heap_total / 1024,
+                              m.stack_peak / 1024, m.stack_total / 1024))
+}
+
+func process_command (source, raw_line) {
+    val toks = string.split(raw_line)
+    if #toks == 0 {
+        return(nil)
+    }
+    val cmd = string.lower(toks@0)
+    val parsed = if #toks > 1 => tonumber(toks@1) => nil
+    val num = if parsed != nil => parsed => 0
+
+    ifs {
+        cmd == "kp"     => { set cfg.kp = num; print_params() }
+        cmd == "ki"     => { set cfg.ki = num; print_params() }
+        cmd == "kd"     => { set cfg.kd = num; print_params() }
+        cmd == "skp"    => { set cfg.skp = num; print_params() }
+        cmd == "ski"    => { set cfg.ski = num; print_params() }
+        cmd == "skd"    => { set cfg.skd = num; print_params() }
+        cmd == "shcut1" => { set cfg.shcut1 = num // 1; print_params() }
+        cmd == "shcut2" => { set cfg.shcut2 = num // 1; print_params() }
+        cmd == "v"      => { set cfg.base_speed = clamp(num // 1, 0, PWM_MAX); print_params() }
+        cmd == "vs"     => {
+            set cfg.straight_boost = clamp(num // 1, 0, PWM_MAX)
+            console.log(string.format("[MAP] Straights = base + %d = %d",
+                                      cfg.straight_boost, straight_speed()))
+        }
+        cmd == "fm"     => {
+            set cfg.finish_marks = clamp(num // 1, 1, 20)
+            console.log(string.format("[MAP] Finish marks = %d", cfg.finish_marks))
+        }
+        cmd == "fast"   => { set cfg.fast_enabled = (num != 0); print_params() }
+        cmd == "p"      => print_params()
+        cmd == "r"      => print_reset_reason()
+        cmd == "mem"    => print_mem()
+        cmd == "help"   => print_help()
+        cmd == "go"     => {
+            set cfg.state = "Running"
+            console.log("[RUN] Start requested by " ++ source)
+        }
+        cmd == "stop"   => {
+            set cfg.state = "Idle"
+            console.log("[RUN] Stopped (" ++ source ++ ")")
+        }
+        cmd == "cal"    => console.log("[CAL] Requested by " ++ source ++ " (monitor-only stub)")
+        cmd == "map"    => console.log("[MAP] No map yet (monitor-only stub)")
+        cmd == "remap"  => console.log("[MAP] Map cleared (monitor-only stub)")
+        cmd == "c"      => console.log("[CAL] Monitor-only stub")
+        cmd == "s"      => console.log("[SENSORS] Monitor-only stub")
+        cmd == "e"      => console.log("[ENC] Monitor-only stub")
+        (cmd == "g") || (cmd == "gz") || (cmd == "gcal") => console.log("[GYRO] Monitor-only stub")
+        true            => console.log("Unknown command '" ++ cmd ++ "', type 'help'")
+    }
+}
+
+;; Start the dual console (BLE NUS + USB UART0)
+spawn console.Run()
+
+;; Log BLE connection lifecycle on USB Serial
+spawn {
+    loop {
+        val e = await :ble
+        ifs {
+            e ?? :ble.connected    => print("[BLE] connected:", e.addr, "conn", e.conn)
+            e ?? :ble.disconnected => print("[BLE] disconnected, reason:", e.reason)
+            e ?? :ble.mtu          => print("[BLE] MTU:", e.mtu, "(payload", console.payload, "B)")
+            e ?? :ble.subscribe    => {
+                print("[BLE] subscribe notify:", e.notify)
+                if e.notify {
+                    console.log("=== Line Follower ESP32 (Atmos BLE Monitor) ===")
+                    console.log("Type 'help' for commands.")
+                }
+            }
+        }
+    }
+}
+
+print("=== Line Follower ESP32 (Atmos BLE Monitor) ===")
+print_reset_reason()
+print("BLE console: connect to \"" ++ console.BLE_NAME ++ "\" (Nordic UART)")
+print_help()
+
+;; Command dispatch loop: handles both USB and BLE lines identically
+loop {
+    val ev = await :console.line
+    process_command(ev.source, ev.line)
+}
