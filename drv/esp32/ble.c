@@ -841,7 +841,7 @@ static void build_defs (void) {
             d->arg = (void*) (intptr_t) ci;
             d->val_handle = &c->handle;
             d->flags = ((c->flags & DRV_BLE_F_READ)     ? BLE_GATT_CHR_F_READ     : 0)
-                     | ((c->flags & DRV_BLE_F_WRITE)    ? BLE_GATT_CHR_F_WRITE    : 0)
+                     | ((c->flags & DRV_BLE_F_WRITE)    ? (BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP) : 0)
                      | ((c->flags & DRV_BLE_F_NOTIFY)   ? BLE_GATT_CHR_F_NOTIFY   : 0)
                      | ((c->flags & DRV_BLE_F_INDICATE) ? BLE_GATT_CHR_F_INDICATE : 0);
         }

@@ -571,7 +571,8 @@ and start again.
   * `config.services`: a vector of services, at most 4, each `[uuid, chars]`:
     * `chars`: a vector of characteristics, at most 16 in all, each
       `[uuid, read, write, notify, indicate, value]`: the properties
-      are booleans (default `false`), `value` the initial value (default `""`).
+      are booleans (default `false`; `write` accepts both write with and
+      without response), `value` the initial value (default `""`).
 
 ```atmos
 ble.start([
