@@ -1,0 +1,186 @@
+;; UART: hardware serial ports (0..2), interrupt-driven RX and non-blocking
+;; buffered TX. Port 0 is the USB-serial console (coexists with `print`).
+;;
+;; Events (all subtags of `:uart`):
+;;      :uart.recv [port, data, time]     chunk (lines=false) or trimmed line (lines=true)
+;;      :uart.send [port, bytes, time]    pending TX bytes finished shifting out
+;;      :uart.stop [port, reason, time]   port stopped ("stopped" or "quit")
+
+include "esp32.atm"
+
+```:prelude
+static drv_uart_evt_t   esp_uart_evt;
+static drv_uart_stats_t esp_uart_st;
+
+static AVal esp_uart_get (ATab* t, const char* k) {
+    AVal ks = a_strz(k);
+    AVal v  = a_tab_get(t, ks);
+    a_dec(ks);
+    return v;
+}
+
+static AStatus esp_uart_start (AVal port, AVal opts) {
+    int64_t p = 0;
+    AStatus st = esp_int("uart.start", 1, port, &p);
+    if (st != A_OK) return st;
+
+    drv_uart_cfg_t cfg = {
+        .baud      = 0,
+        .tx        = -1,
+        .rx        = -1,
+        .lines     = false,
+        .data_bits = 0,
+        .parity    = NULL,
+        .stop_bits = 0,
+    };
+
+    if (opts.type != A_NIL) {
+        if (opts.type != A_TAB) {
+            return a_error("uart.start : expected a table for options");
+        }
+        ATab* t = A_TAB_OF(opts);
+
+        AVal b = esp_uart_get(t, "baud");
+        if (b.type != A_NIL) {
+            int64_t v = 0;
+            st = esp_int_for("uart.start", "options.baud", b, &v);
+            if (st != A_OK) return st;
+            if (v <= 0) return a_error("uart.start : options.baud must be positive");
+            cfg.baud = (int) v;
+        }
+
+        AVal tx = esp_uart_get(t, "tx");
+        if (tx.type != A_NIL) {
+            int64_t v = 0;
+            st = esp_int_for("uart.start", "options.tx", tx, &v);
+            if (st != A_OK) return st;
+            cfg.tx = (int) v;
+        }
+
+        AVal rx = esp_uart_get(t, "rx");
+        if (rx.type != A_NIL) {
+            int64_t v = 0;
+            st = esp_int_for("uart.start", "options.rx", rx, &v);
+            if (st != A_OK) return st;
+            cfg.rx = (int) v;
+        }
+
+        AVal ln = esp_uart_get(t, "lines");
+        if (ln.type != A_NIL) {
+            cfg.lines = a_truthy(ln);
+        }
+
+        AVal db = esp_uart_get(t, "data_bits");
+        if (db.type != A_NIL) {
+            int64_t v = 0;
+            st = esp_int_for("uart.start", "options.data_bits", db, &v);
+            if (st != A_OK) return st;
+            if (v <= 0) return a_error("uart.start : options.data_bits must be positive");
+            cfg.data_bits = (int) v;
+        }
+
+        AVal par = esp_uart_get(t, "parity");
+        if (par.type != A_NIL) {
+            st = esp_str_for("uart.start", "options.parity", par, &cfg.parity);
+            if (st != A_OK) return st;
+        }
+
+        AVal sb = esp_uart_get(t, "stop_bits");
+        if (sb.type != A_NIL) {
+            int64_t v = 0;
+            st = esp_int_for("uart.start", "options.stop_bits", sb, &v);
+            if (st != A_OK) return st;
+            if (v <= 0) return a_error("uart.start : options.stop_bits must be positive");
+            cfg.stop_bits = (int) v;
+        }
+    }
+
+    return esp_chk(drv_uart_start((int) p, &cfg));
+}
+
+static AStatus esp_uart_stop (AVal port) {
+    int64_t p = 0;
+    AStatus st = esp_int("uart.stop", 1, port, &p);
+    if (st == A_OK) st = esp_chk(drv_uart_stop((int) p, "stopped"));
+    return st;
+}
+
+static AStatus esp_uart_write (AVal port, AVal data, AVal* ret) {
+    int64_t p = 0;
+    const char* s = NULL;
+    int w = 0;
+    AStatus st = esp_int("uart.write", 1, port, &p);
+    if (st == A_OK) st = esp_str("uart.write", 2, data, &s);
+    if (st == A_OK) {
+        int len = (int) A_STR_OF(data)->len;
+        st = esp_chk(drv_uart_write((int) p, (const uint8_t*) s, len, &w));
+    }
+    if (st == A_OK) a_set(ret, a_int(w));
+    return st;
+}
+
+static AStatus esp_uart_stats (AVal port) {
+    int64_t p = 0;
+    AStatus st = esp_int("uart.stats", 1, port, &p);
+    if (st == A_OK) st = esp_chk(drv_uart_stats((int) p, &esp_uart_st));
+    return st;
+}
+
+static void esp_uart_quit (void) {
+    drv_uart_stop_all("quit");
+}
+```
+
+`esp_quit_add(esp_uart_quit);`
+
+val uart = []
+
+;; options: [baud=115200, tx, rx, lines=false, data_bits=8, parity="none", stop_bits=1]
+func uart.start (port, options) {
+    `st = esp_uart_start($port, $options);`
+}
+
+func uart.stop (port) {
+    `st = esp_uart_stop($port);`
+}
+
+;; returns number of bytes queued; emits :uart.send [port, bytes, time] when TX drains
+func uart.write (port, data) {
+    var w = 0
+    `st = esp_uart_write($port, $data, &$w);`
+    w
+}
+
+func uart.stats (port) {
+    `st = esp_uart_stats($port);`
+    [
+        rx_bytes  = `:number esp_uart_st.rx_bytes`,
+        tx_bytes  = `:number esp_uart_st.tx_bytes`,
+        dropped   = `:number esp_uart_st.dropped`,
+        overflows = `:number esp_uart_st.overflows`,
+    ]
+}
+
+set esp32.drain@(`:number DRV_SRC_UART`) = func () {
+    `drv_uart_next(&esp_uart_evt);`
+    val port = `:number esp_uart_evt.port`
+    val time = `:number esp_uart_evt.time_us / A_CLOCK_US`
+    val kind = `:number esp_uart_evt.kind`
+    ifs {
+        kind == `:number DRV_UART_RECV` => emit(:uart.recv [
+            port = port,
+            data = `:atmos a_str((const char*) esp_uart_evt.data, esp_uart_evt.len)`,
+            time = time,
+        ])
+        kind == `:number DRV_UART_SEND` => emit(:uart.send [
+            port  = port,
+            bytes = `:number esp_uart_evt.len`,
+            time  = time,
+        ])
+        kind == `:number DRV_UART_STOP` => emit(:uart.stop [
+            port   = port,
+            reason = `:string esp_uart_evt.reason`,
+            time   = time,
+        ])
+    }
+}

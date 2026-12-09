@@ -84,7 +84,7 @@ static AStatus esp_str_for (const char* fn, const char* k, AVal v, const char** 
 // their inclusion. They are in C because `quit` runs after the variables
 // of the program are released, and sees no Atmos value. A module adds
 // its stop at its top level, as `esp_quit_add(esp_ir_quit)`.
-#define ESP_QUIT_MAX 8
+#define ESP_QUIT_MAX 16
 static void (*esp_quits[ESP_QUIT_MAX]) (void);
 static int esp_quits_n = 0;
 static void esp_quit_add (void (*f) (void)) {

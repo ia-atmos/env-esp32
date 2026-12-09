@@ -34,6 +34,7 @@ idf_component_register(
         "${REPO}/drv/esp32/mem.c"
         "${REPO}/drv/esp32/gpio.c"
         "${REPO}/drv/esp32/pcnt.c"
+        "${REPO}/drv/esp32/uart.c"
         "${REPO}/drv/esp32/ir.c"
         "${REPO}/drv/esp32/decoder.c"
         "${REPO}/drv/esp32/radio.c"
@@ -47,7 +48,7 @@ idf_component_register(
         "${ATMOS_LANG}/rt"
     REQUIRES
         esp_timer esp_rom esp_driver_gpio esp_driver_ledc esp_driver_rmt
-        esp_driver_pcnt esp_adc nvs_flash esp_wifi esp_event esp_netif
+        esp_driver_pcnt esp_driver_uart esp_adc nvs_flash esp_wifi esp_event esp_netif
         app_update bootloader_support spi_flash esp_partition bt
 )
 

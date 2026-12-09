@@ -32,7 +32,7 @@ $ cd esp32 && idf.py build flash monitor    # the board (ESP-IDF v6)
 | Environment | `env/esp32.atm` | the one environment of the board: the clock and the events of all drivers |
 | Modules | `env/<module>.atm` | functions in Atmos; native literals call the drivers |
 | Drivers | `drv/drv.h` | plain C, no Lua and no Atmos; a failure is a message |
-| Board | `drv/esp32/*.c`, `esp32/` | ESP-IDF: GPIO, LEDC, ADC, PCNT, RMT, ESP-NOW, Wi-Fi, BLE (NimBLE), Sleep/RTC, NVS |
+| Board | `drv/esp32/*.c`, `esp32/` | ESP-IDF: GPIO, LEDC, ADC, PCNT, UART, RMT, ESP-NOW, Wi-Fi, BLE (NimBLE), Sleep/RTC, NVS |
 | Host | `drv/host/host.c`, `Makefile` | a simulation with a virtual clock and scripted input |
 
 There is one environment. Its step waits until the nearest timer of the
@@ -41,7 +41,7 @@ passed; then it emits the events that the drivers queued, in the order
 they happened, whatever driver queued them (each driver adds a source in
 `drv/src.c`, and the oldest event of all goes first). On the board the wait arms a one-shot `esp_timer` (microsecond resolution,
 ISR-dispatched, no busy waiting) and blocks on a semaphore that the timer
-and driver interrupts give, so the CPU idles between events. A module with events (`gpio`, `pcnt`, `ir`, `espnow`, `wifi`, `ble`) registers
+and driver interrupts give, so the CPU idles between events. A module with events (`gpio`, `pcnt`, `uart`, `ir`, `espnow`, `wifi`, `ble`) registers
 in `esp32.drain` the function that emits the oldest event of its driver.
 
 When the program ends, also with an error, the `quit` of the environment
@@ -64,6 +64,7 @@ links the Wi-Fi stack, and its image is about 980 KB.
 | `clock` | `clock.now` (the time since boot, in the unit of the build: µs, or ms with `ATMOS_CLOCK=ms`) | the time |
 | `gpio` | `setup`/`mode`, `read`, `write`, `watch`, `unwatch`, `read_adc`, `setup_pwm`, `attach_pwm`, `detach_pwm`, `stop_pwm`, `write_pwm`, `fade_pwm` | `:gpio.change [pin,value,edge,time]`, `:gpio.pwm_fade_end [channel,time]` |
 | `pcnt` | `setup(unit, pin_a [,options])`, `read`, `clear`, `watch`, `unwatch`, `stop` | `:pcnt.reach [unit,count,time]` |
+| `uart` | `start(port [,options])`, `stop`, `write`, `stats` | `:uart.recv [port,data,time]`, `:uart.send [port,bytes,time]`, `:uart.stop [port,reason,time]` |
 | `ir` | `start(pin [,options])`, `stop`, `stats` | `:ir [protocol,address,command,raw,bits,repeat,time]` |
 | `espnow` | `init`, `stop`, `add_peer`, `send`, `get_mac`, `get_channel`, `set_channel` | `:espnow.recv [mac,data,time]`, `:espnow.send [mac,status,time]`, `:espnow.stop [reason,time]` |
 | `wifi` | `connect(ssid [,password [,options]])`, `disconnect`, `stop`, `scan([options])`, `start_ap(ssid [,password [,options]])`, `stop_ap`, `status`, `info`, `get_mac`, `get_channel` | `:wifi.connected [ssid,bssid,channel,time]`, `:wifi.disconnected [ssid,bssid,reason,time]`, `:wifi.got_ip [ip,netmask,gateway,changed,time]`, `:wifi.lost_ip [time]`, `:wifi.scan [aps,status,time]`, `:wifi.ap.connected [mac,aid,time]`, `:wifi.ap.disconnected [mac,aid,reason,time]`, `:wifi.ap.sta_ip [mac,ip,time]` |
@@ -275,6 +276,7 @@ line per input:
 0     sleep wakeup_pin 32                               # ext1 wakeup pin
 0     sleep rtc_int boots 4                             # pre-populated RTC key
 100   pcnt 0 250                                        # pulse counter unit 0 += 250
+150   uart 0 kp 0.34\r\n                                # incoming UART bytes/line
 21000 quit                                  # nothing more happens
 ```
 

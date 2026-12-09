@@ -47,6 +47,7 @@
 //      0 sleep rtc_bool <key> <true|false>         pre-populated RTC bool
 //      0 sleep rtc_str <key> <val>                 pre-populated RTC string
 //      <ms> pcnt <unit> <delta>                    pulse counter moves by <delta>
+//      <ms> uart <port> <data>                     bytes arrive on UART (\r, \n escapes)
 //      <ms> quit                                   nothing more happens
 //      # a comment
 //
@@ -216,7 +217,7 @@ static const char* bad_channel (const char* fn, int ch) {
 ///////////////////////////////////////////////////////////////////////////////
 
 typedef enum { P_FADE, P_PIN, P_IR, P_ESPNOW, P_WIFI, P_WIFI_SCAN, P_WIFI_SCAN_FAIL,
-               P_BLE, P_PCNT, P_QUIT } pending_kind_t;
+               P_BLE, P_PCNT, P_UART, P_QUIT } pending_kind_t;
 
 typedef struct {
     int64_t at;
@@ -227,6 +228,7 @@ typedef struct {
     drv_espnow_evt_t now;
     drv_wifi_evt_t wifi;
     drv_ble_evt_t ble;  // what the script says: the uuid in uuids[0]; NONE: a read
+    drv_uart_evt_t uart;
 } pending_t;
 
 static pending_t PEND[PENDING_MAX];
@@ -456,6 +458,11 @@ static drv_pcnt_evt_t Q_PCNT[PCNT_QUEUE_LEN];
 static int Q_PCNT_HEAD = 0, Q_PCNT_N = 0;
 static void pcnt_fire (int unit, int32_t delta);
 
+#define UART_QUEUE_LEN 16
+static drv_uart_evt_t Q_UART[UART_QUEUE_LEN];
+static int Q_UART_HEAD = 0, Q_UART_N = 0;
+static void uart_fire (int port, const uint8_t* data, int len);
+
 static void pending_fire (pending_t p) {
     switch (p.kind) {
         case P_FADE: {
@@ -576,6 +583,9 @@ static void pending_fire (pending_t p) {
             break;
         case P_PCNT:
             pcnt_fire(p.a, (int32_t) p.b);
+            break;
+        case P_UART:
+            uart_fire(p.uart.port, p.uart.data, p.uart.len);
             break;
         case P_QUIT:
             QUIT = true;
@@ -951,6 +961,34 @@ static void script_read (void) {
             p.kind = P_PCNT;
             p.a    = unit;
             p.b    = delta;
+        } else if (!strcmp(what, "uart")) {
+            int port = 0, k = 0;
+            if (sscanf(rest, "%d%n", &port, &k) != 1 ||
+                port < 0 || port >= DRV_UART_PORTS) {
+                script_fail(path, n, line);
+            }
+            const char* s = rest + k;
+            if (*s == ' ') {
+                s++;
+            }
+            p.kind      = P_UART;
+            p.uart.port = port;
+            int len = 0;
+            while (*s != '\0' && len < DRV_UART_MAX_DATA) {
+                if (s[0] == '\\' && s[1] == 'n') {
+                    p.uart.data[len++] = '\n';
+                    s += 2;
+                } else if (s[0] == '\\' && s[1] == 'r') {
+                    p.uart.data[len++] = '\r';
+                    s += 2;
+                } else if (s[0] == '\\' && s[1] == '\\') {
+                    p.uart.data[len++] = '\\';
+                    s += 2;
+                } else {
+                    p.uart.data[len++] = (uint8_t) *s++;
+                }
+            }
+            p.uart.len = len;
         } else if (!strcmp(what, "quit")) {
             p.kind = P_QUIT;
         } else {
@@ -990,7 +1028,7 @@ int64_t drv_clock_wait (int64_t max_us) {
     if (QUIT) {
         return -1;
     }
-    if (Q_GPIO.n>0 || Q_IR.n>0 || Q_NOW_N>0 || Q_WIFI_N>0 || Q_BLE_N>0 || Q_PCNT_N>0) {
+    if (Q_GPIO.n>0 || Q_IR.n>0 || Q_NOW_N>0 || Q_WIFI_N>0 || Q_BLE_N>0 || Q_PCNT_N>0 || Q_UART_N>0) {
         return 0;           // the secondaries have events to emit
     }
     int k = pending_next();
@@ -3134,5 +3172,238 @@ bool drv_pcnt_next (drv_pcnt_evt_t* evt) {
     *evt = Q_PCNT[Q_PCNT_HEAD];
     Q_PCNT_HEAD = (Q_PCNT_HEAD + 1) % PCNT_QUEUE_LEN;
     Q_PCNT_N--;
+    return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// UART (host simulation)
+///////////////////////////////////////////////////////////////////////////////
+
+static struct {
+    bool             started;
+    bool             lines;
+    bool             has_tx;
+    bool             has_rx;
+    uint8_t          line_buf[DRV_UART_MAX_DATA];
+    int              line_len;
+    drv_uart_stats_t stats;
+} UART[DRV_UART_PORTS];
+
+static bool UART_INITED = false;
+
+static bool peek_uart (int64_t* t) {
+    if (Q_UART_N == 0) {
+        return false;
+    }
+    *t = Q_UART[Q_UART_HEAD].time_us;
+    return true;
+}
+
+static void uart_init (void) {
+    if (UART_INITED) {
+        return;
+    }
+    drv_source_add(DRV_SRC_UART, peek_uart);
+    UART_INITED = true;
+}
+
+static void uart_q_put (int port, const drv_uart_evt_t* e, bool force) {
+    if (Q_UART_N == UART_QUEUE_LEN) {
+        if (!force) {
+            UART[port].stats.dropped++;
+            return;
+        }
+        Q_UART_HEAD = (Q_UART_HEAD + 1) % UART_QUEUE_LEN;
+        Q_UART_N--;
+    }
+    Q_UART[(Q_UART_HEAD + Q_UART_N++) % UART_QUEUE_LEN] = *e;
+}
+
+static const char* uart_bad_port (const char* fn, int port, bool need_started) {
+    if (port < 0 || port >= DRV_UART_PORTS) {
+        return drv_errf("%s : invalid UART port %d (expected 0..%d)",
+                        fn, port, DRV_UART_PORTS - 1);
+    }
+    if (need_started && !UART[port].started) {
+        return drv_errf("%s : UART port %d is not started (call uart.start first)",
+                        fn, port);
+    }
+    return NULL;
+}
+
+static void uart_emit_recv (int port, const uint8_t* data, int len) {
+    drv_uart_evt_t e;
+    memset(&e, 0, sizeof(e));
+    e.kind    = DRV_UART_RECV;
+    e.time_us = NOW;
+    e.port    = port;
+    e.len     = len;
+    if (len > 0) {
+        memcpy(e.data, data, (size_t) len);
+    }
+    uart_q_put(port, &e, false);
+}
+
+static void uart_fire (int port, const uint8_t* data, int len) {
+    if (port < 0 || port >= DRV_UART_PORTS || !UART[port].started || !UART[port].has_rx) {
+        return;
+    }
+    UART[port].stats.rx_bytes += (uint32_t) len;
+    if (!UART[port].lines) {
+        if (len > 0) {
+            uart_emit_recv(port, data, len);
+        }
+        return;
+    }
+    for (int i = 0; i < len; i++) {
+        uint8_t c = data[i];
+        if (c == '\r' || c == '\n') {
+            if (UART[port].line_len > 0) {
+                uart_emit_recv(port, UART[port].line_buf, UART[port].line_len);
+                UART[port].line_len = 0;
+            }
+        } else {
+            UART[port].line_buf[UART[port].line_len++] = c;
+            if (UART[port].line_len == DRV_UART_MAX_DATA) {
+                uart_emit_recv(port, UART[port].line_buf, UART[port].line_len);
+                UART[port].line_len = 0;
+            }
+        }
+    }
+}
+
+const char* drv_uart_start (int port, const drv_uart_cfg_t* cfg) {
+    uart_init();
+    const char* e = uart_bad_port("uart.start", port, false);
+    if (e != NULL) return e;
+    if (UART[port].started) {
+        return drv_errf("uart.start : UART port %d is already started", port);
+    }
+
+    int baud = (cfg->baud <= 0) ? 115200 : cfg->baud;
+    if (baud < 300 || baud > 5000000) {
+        return drv_errf("uart.start : options.baud must be between 300 and 5000000");
+    }
+
+    bool has_tx = (cfg->tx >= 0);
+    bool has_rx = (cfg->rx >= 0);
+    if (port != 0 && !has_tx && !has_rx) {
+        return drv_errf("uart.start : UART port %d requires options.tx and/or options.rx",
+                        port);
+    }
+    if (has_tx && !valid_output_pin(cfg->tx)) {
+        return drv_errf("uart.start : GPIO pin %d cannot be used as TX", cfg->tx);
+    }
+    if (has_rx && !valid_pin(cfg->rx)) {
+        return drv_errf("uart.start : invalid GPIO pin %d for options.rx", cfg->rx);
+    }
+    if (has_tx && has_rx && cfg->tx == cfg->rx) {
+        return drv_errf("uart.start : options.tx and options.rx must be different pins");
+    }
+
+    int db = (cfg->data_bits <= 0) ? 8 : cfg->data_bits;
+    if (db < 5 || db > 8) {
+        return drv_errf("uart.start : invalid options.data_bits %d (expected 5, 6, 7 or 8)", db);
+    }
+
+    const char* par = (cfg->parity != NULL) ? cfg->parity : "none";
+    if (strcmp(par, "none") && strcmp(par, "even") && strcmp(par, "odd")) {
+        return drv_errf("uart.start : invalid options.parity '%s' (expected none, even or odd)", par);
+    }
+
+    int sb = (cfg->stop_bits <= 0) ? 1 : cfg->stop_bits;
+    if (sb != 1 && sb != 2) {
+        return drv_errf("uart.start : invalid options.stop_bits %d (expected 1 or 2)", sb);
+    }
+
+    memset(&UART[port], 0, sizeof(UART[port]));
+    UART[port].started = true;
+    UART[port].lines   = cfg->lines;
+    UART[port].has_tx  = (port == 0) || has_tx;
+    UART[port].has_rx  = (port == 0) || has_rx;
+    trace("uart.start %d baud=%d lines=%d", port, baud, cfg->lines ? 1 : 0);
+    return NULL;
+}
+
+const char* drv_uart_stop (int port, const char* reason) {
+    uart_init();
+    const char* e = uart_bad_port("uart.stop", port, false);
+    if (e != NULL) return e;
+    if (!UART[port].started) {
+        return NULL;
+    }
+    UART[port].started  = false;
+    UART[port].line_len = 0;
+    trace("uart.stop %d %s", port, reason);
+    drv_uart_evt_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind    = DRV_UART_STOP;
+    ev.time_us = NOW;
+    ev.port    = port;
+    ev.reason  = reason;
+    uart_q_put(port, &ev, true);
+    return NULL;
+}
+
+void drv_uart_stop_all (const char* reason) {
+    if (!UART_INITED) {
+        return;
+    }
+    for (int i = 0; i < DRV_UART_PORTS; i++) {
+        if (UART[i].started) {
+            (void) drv_uart_stop(i, reason);
+        }
+    }
+}
+
+const char* drv_uart_write (int port, const uint8_t* data, int len, int* written) {
+    uart_init();
+    *written = 0;
+    const char* e = uart_bad_port("uart.write", port, true);
+    if (e != NULL) return e;
+    if (!UART[port].has_tx) {
+        return drv_errf("uart.write : UART port %d has no TX pin configured", port);
+    }
+    if (len <= 0) {
+        return NULL;
+    }
+    *written = len;
+    UART[port].stats.tx_bytes += (uint32_t) len;
+    char shown[80];
+    int pos = 0;
+    for (int i = 0; i < len && pos < (int) sizeof(shown) - 4; i++) {
+        uint8_t c = data[i];
+        if (c == '\n') { shown[pos++] = '\\'; shown[pos++] = 'n'; }
+        else if (c == '\r') { shown[pos++] = '\\'; shown[pos++] = 'r'; }
+        else { shown[pos++] = (char) c; }
+    }
+    shown[pos] = '\0';
+    trace("uart.write %d %s", port, shown);
+
+    drv_uart_evt_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind    = DRV_UART_SEND;
+    ev.time_us = NOW;
+    ev.port    = port;
+    ev.len     = len;
+    uart_q_put(port, &ev, false);
+    return NULL;
+}
+
+const char* drv_uart_stats (int port, drv_uart_stats_t* stats) {
+    uart_init();
+    const char* e = uart_bad_port("uart.stats", port, false);
+    if (e != NULL) return e;
+    *stats = UART[port].stats;
+    return NULL;
+}
+
+bool drv_uart_next (drv_uart_evt_t* evt) {
+    if (Q_UART_N == 0) {
+        return false;
+    }
+    *evt = Q_UART[Q_UART_HEAD];
+    Q_UART_HEAD = (Q_UART_HEAD + 1) % UART_QUEUE_LEN;
+    Q_UART_N--;
     return true;
 }

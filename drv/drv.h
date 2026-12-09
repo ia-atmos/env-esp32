@@ -70,6 +70,7 @@ typedef enum {
     DRV_SRC_WIFI,
     DRV_SRC_BLE,
     DRV_SRC_PCNT,
+    DRV_SRC_UART,
     DRV_SRC_MAX
 } drv_src_t;
 
@@ -156,6 +157,53 @@ const char* drv_pcnt_clear    (int unit);
 const char* drv_pcnt_watch    (int unit, int32_t target);
 const char* drv_pcnt_unwatch  (int unit);
 bool        drv_pcnt_next     (drv_pcnt_evt_t* evt);
+
+///////////////////////////////////////////////////////////////////////////////
+// UART (ports 0..2, interrupt-driven RX + non-blocking buffered TX)
+///////////////////////////////////////////////////////////////////////////////
+
+#define DRV_UART_PORTS      3       // UART_NUM_0..UART_NUM_2 on ESP32
+#define DRV_UART_MAX_DATA   256     // max payload per :uart.recv event
+
+typedef enum {
+    DRV_UART_NONE = 0,
+    DRV_UART_RECV,                  // chunk or line arrived
+    DRV_UART_SEND,                  // pending TX bytes finished shifting out
+    DRV_UART_STOP,                  // port stopped ("stopped" or "quit")
+} drv_uart_kind_t;
+
+typedef struct {
+    drv_uart_kind_t kind;
+    int64_t         time_us;
+    int             port;
+    int             len;            // RECV: bytes in data; SEND: bytes transmitted
+    const char*     reason;         // STOP: "stopped" or "quit" (static)
+    uint8_t         data[DRV_UART_MAX_DATA];
+} drv_uart_evt_t;
+
+typedef struct {
+    int         baud;               // <= 0 for default 115200
+    int         tx;                 // < 0 for unchanged (port 0) / unused
+    int         rx;                 // < 0 for unchanged (port 0) / unused
+    bool        lines;              // true: assemble \r/\n-terminated lines
+    int         data_bits;          // 5, 6, 7, 8 (<= 0 for default 8)
+    const char* parity;             // NULL or "none", "even", "odd"
+    int         stop_bits;          // 1 or 2 (<= 0 for default 1)
+} drv_uart_cfg_t;
+
+typedef struct {
+    uint32_t rx_bytes;
+    uint32_t tx_bytes;
+    uint32_t dropped;
+    uint32_t overflows;
+} drv_uart_stats_t;
+
+const char* drv_uart_start    (int port, const drv_uart_cfg_t* cfg);
+const char* drv_uart_stop     (int port, const char* reason);
+void        drv_uart_stop_all (const char* reason);
+const char* drv_uart_write    (int port, const uint8_t* data, int len, int* written);
+const char* drv_uart_stats    (int port, drv_uart_stats_t* stats);
+bool        drv_uart_next     (drv_uart_evt_t* evt);
 
 ///////////////////////////////////////////////////////////////////////////////
 // IR RECEIVER

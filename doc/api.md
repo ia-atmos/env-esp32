@@ -32,7 +32,7 @@ Conventions of every module:
 * Every event is a subtag of its module, as `:gpio.change` of `:gpio`.
 * When the program ends, also with an error, the environment stops each
   included module that holds a resource: `espnow.stop`, `wifi.stop`,
-  `ble.stop`, `preferences.close`, `pcnt.stop` and `ir.stop`.
+  `ble.stop`, `preferences.close`, `pcnt.stop`, `uart.stop` and `ir.stop`.
 
 ---
 
@@ -69,9 +69,11 @@ Conventions of every module:
   * [`ble.connect`](#bleconnect), [`ble.services`](#bleservices), [`ble.read`](#bleread), [`ble.write`](#blewrite), [`ble.subscribe` / `ble.unsubscribe`](#blesubscribe--bleunsubscribe)
 * **[9. debug](#9-debug)**: [`debug.meminfo`](#debugmeminfo), [`debug.Mem`](#debugmem), [`debug.Fps`](#debugfps)
 * **[10. pcnt](#10-pcnt)**: [`pcnt.setup`](#pcntsetup), [`pcnt.read`](#pcntread), [`pcnt.clear`](#pcntclear), [`pcnt.watch`](#pcntwatch), [`pcnt.unwatch`](#pcntunwatch), [`pcnt.stop`](#pcntstop)
-* **[11. Events](#11-events)**
+* **[11. uart](#11-uart)**: [`uart.start`](#uartstart), [`uart.stop`](#uartstop), [`uart.write`](#uartwrite), [`uart.stats`](#uartstats)
+* **[12. Events](#12-events)**
   * [`:gpio.change`](#gpiochange), [`:gpio.pwm_fade_end`](#gpiopwm_fade_end)
   * [`:pcnt.reach`](#pcntreach)
+  * [`:uart.*`](#uart)
   * [`:ir`](#ir)
   * [`:espnow.recv`](#espnowrecv), [`:espnow.send`](#espnowsend-1), [`:espnow.stop`](#espnowstop-1)
   * [`:wifi.*`](#wifi), [`:ble.*`](#ble), [`:sleep.*`](#sleep), [`:debug.fps`](#debugfps-1)
@@ -833,7 +835,59 @@ active units.
 
 ---
 
-## 11. Events
+## 11. `uart`
+
+`include "../env/uart.atm"`: hardware UART ports `0`, `1` and `2`, with
+event-driven RX and non-blocking buffered TX (zero busy waiting). Port `0` is
+the USB-serial console and coexists with built-in `print(...)`.
+
+### `uart.start`
+Configures and starts a UART port and its background RX/TX workers. Raises if
+`port` is already started.
+* **Syntax:** `uart.start(port [, options])`
+* **Arguments:**
+  * `port`: `integer`, `0`, `1`, or `2`.
+  * `options`: an optional table with any of:
+    * `baud`: `integer`, `300` to `5000000` (default `115200`).
+    * `tx`, `rx`: `integer` GPIO pins. On port `0`, omitting them keeps the board's USB-serial pins; on ports `1` and `2`, at least one of `tx` or `rx` is required (`tx` must be an output-capable GPIO `0`–`33`).
+    * `lines`: `boolean` (default `false`): `true` assembles `\r`/`\n`-terminated lines (stripping line endings and ignoring empty lines), `false` emits raw chunks as they arrive (up to 256 bytes each).
+    * `data_bits`: `5`, `6`, `7` or `8` (default `8`).
+    * `parity`: `"none"` (default), `"even"` or `"odd"`.
+    * `stop_bits`: `1` (default) or `2`.
+
+### `uart.stop`
+Stops a UART port, releases its driver and tasks, and emits
+**[`:uart.stop [port, reason="stopped"]`](#uart)** (idempotent). The end of the
+program stops all active ports (`reason="quit"`).
+* **Syntax:** `uart.stop(port)`
+
+### `uart.write`
+Queues `data` (`string`, binary-safe) into the UART TX ring buffer without
+blocking. Once pending bytes finish shifting out of the hardware FIFO,
+**[`:uart.send [port, bytes, time]`](#uart)** is emitted (bursts written while
+TX is busy are coalesced into one `:uart.send` carrying the total bytes sent).
+* **Syntax:** `uart.write(port, data)`
+* **Returns:** `integer`, bytes queued.
+
+### `uart.stats`
+* **Syntax:** `uart.stats(port)`
+* **Returns:** `[rx_bytes, tx_bytes, dropped, overflows]`.
+
+```atmos
+include "../env/uart.atm"
+
+uart.start(0, [lines=true])
+watching :uart.stop [port=0] {
+    loop {
+        val e = await :uart.recv [port=0]
+        uart.write(0, "echo: " ++ e.data ++ "\n")
+    }
+}
+```
+
+---
+
+## 12. Events
 
 ### `:gpio.change`
 A watched pin changed ([`gpio.watch`](#gpiowatch)).
@@ -850,6 +904,13 @@ A watched PCNT unit reached its target count ([`pcnt.watch`](#pcntwatch)).
 * `:pcnt.reach [unit, count, time]`
 
 Subtag of `:pcnt`.
+
+### `:uart.*`
+All are subtags of `:uart`:
+
+* **`:uart.recv [port, data, time]`**: a chunk (`lines=false`) or trimmed line (`lines=true`) arrived on `port`.
+* **`:uart.send [port, bytes, time]`**: `bytes` queued via `uart.write` finished shifting out of the hardware TX FIFO.
+* **`:uart.stop [port, reason, time]`**: `port` stopped (`reason` is `"stopped"` or `"quit"`).
 
 ### `:ir`
 A frame was decoded ([`ir.start`](#irstart)).
