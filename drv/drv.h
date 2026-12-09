@@ -547,9 +547,10 @@ const char* drv_ble_advertise      (const drv_ble_adv_opts_t* opts);
 const char* drv_ble_stop_advertise (void);
 
 // The value of a characteristic: a set also notifies (or indicates) the
-// clients that subscribed (with the first MTU-3 bytes). `*v` of a get is
-// valid until the next call.
-const char* drv_ble_set (const char* uuid, const uint8_t* v, int len);
+// clients that subscribed (with the first MTU-3 bytes), setting `*ok` to
+// false if the BLE TX buffer was full so the caller can retry. `*v` of a
+// get is valid until the next call.
+const char* drv_ble_set (const char* uuid, const uint8_t* v, int len, bool* ok);
 const char* drv_ble_get (const char* uuid, const uint8_t** v, int* len);
 
 const char* drv_ble_disconnect (int conn);

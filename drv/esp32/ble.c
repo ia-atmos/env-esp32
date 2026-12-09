@@ -118,6 +118,8 @@ typedef struct {
     op_t     ops[DRV_BLE_OPS_MAX];
     int      ops_head, ops_n;
     bool     busy;                      // the request at the head is in course
+    // peripheral: subscriptions per local characteristic (bit 0: notify, bit 1: indicate)
+    uint8_t  sub[DRV_BLE_CHR_MAX];
 } conn_t;
 
 static conn_t s_conns[DRV_BLE_CONN_MAX];       // the slots, under s_lock
@@ -678,6 +680,13 @@ static int gap_cb (struct ble_gap_event* ev, void* arg) {
         case BLE_GAP_EVENT_SUBSCRIBE:
             for (int i=0; i<s_nchr; i++) {
                 if (s_chr[i].handle == ev->subscribe.attr_handle) {
+                    lock();
+                    conn_t* c = conn_slot(ev->subscribe.conn_handle);
+                    if (c != NULL) {
+                        c->sub[i] = (ev->subscribe.cur_notify   ? 1 : 0)
+                                  | (ev->subscribe.cur_indicate ? 2 : 0);
+                    }
+                    unlock();
                     e->kind = DRV_BLE_SUBSCRIBE;
                     e->conn = ev->subscribe.conn_handle;
                     e->chr = i;
@@ -1077,7 +1086,10 @@ const char* drv_ble_stop_advertise (void) {
     return NULL;
 }
 
-const char* drv_ble_set (const char* uuid, const uint8_t* v, int len) {
+const char* drv_ble_set (const char* uuid, const uint8_t* v, int len, bool* ok) {
+    if (ok != NULL) {
+        *ok = false;
+    }
     chr_t* c = find_chr(uuid);
     if (c == NULL) {
         return drv_errf("ble.set : unknown characteristic '%s'", uuid);
@@ -1085,12 +1097,40 @@ const char* drv_ble_set (const char* uuid, const uint8_t* v, int len) {
     if (len > DRV_BLE_VAL_MAX) {
         return drv_errf("ble.set : value longer than %d bytes", DRV_BLE_VAL_MAX);
     }
+    int ci = (int) (c - s_chr);
+    struct { uint16_t handle; uint8_t sub; } targets[DRV_BLE_CONN_MAX];
+    int nt = 0;
+
     lock();
     memcpy(c->val, v, len);
     c->len = len;
+    if (s_running && (c->flags & (DRV_BLE_F_NOTIFY|DRV_BLE_F_INDICATE))) {
+        for (int i=0; i<DRV_BLE_CONN_MAX; i++) {
+            if (s_conns[i].used && !s_conns[i].central && s_conns[i].sub[ci]) {
+                targets[nt].handle = s_conns[i].handle;
+                targets[nt].sub    = s_conns[i].sub[ci];
+                nt++;
+            }
+        }
+    }
     unlock();
-    if (s_started && (c->flags & (DRV_BLE_F_NOTIFY|DRV_BLE_F_INDICATE))) {
-        ble_gatts_chr_updated(c->handle);       // to the clients that subscribed
+
+    bool all_ok = true;
+    for (int i=0; i<nt; i++) {
+        if ((targets[i].sub & 1) && (c->flags & DRV_BLE_F_NOTIFY)) {
+            struct os_mbuf* om = ble_hs_mbuf_from_flat(v, (uint16_t) len);
+            if (om == NULL || ble_gatts_notify_custom(targets[i].handle, c->handle, om) != 0) {
+                all_ok = false;
+            }
+        } else if ((targets[i].sub & 2) && (c->flags & DRV_BLE_F_INDICATE)) {
+            struct os_mbuf* om = ble_hs_mbuf_from_flat(v, (uint16_t) len);
+            if (om == NULL || ble_gatts_indicate_custom(targets[i].handle, c->handle, om) != 0) {
+                all_ok = false;
+            }
+        }
+    }
+    if (ok != NULL) {
+        *ok = all_ok;
     }
     return NULL;
 }

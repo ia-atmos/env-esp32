@@ -2159,7 +2159,10 @@ const char* drv_ble_stop_advertise (void) {
     return NULL;
 }
 
-const char* drv_ble_set (const char* uuid, const uint8_t* v, int len) {
+const char* drv_ble_set (const char* uuid, const uint8_t* v, int len, bool* ok) {
+    if (ok != NULL) {
+        *ok = false;
+    }
     int k = ble_chr_find(uuid);
     if (k < 0) {
         return drv_errf("ble.set : unknown characteristic '%s'", uuid);
@@ -2175,6 +2178,9 @@ const char* drv_ble_set (const char* uuid, const uint8_t* v, int len) {
             trace("ble.%s %d %s %.*s", (BLE_CONNS[i].sub[k] & 1) ? "notify" : "indicate",
                   BLE_CONNS[i].conn, uuid, len, (const char*) v);
         }
+    }
+    if (ok != NULL) {
+        *ok = true;
     }
     return NULL;
 }

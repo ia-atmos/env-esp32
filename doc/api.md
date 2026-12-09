@@ -619,6 +619,8 @@ The value of a characteristic lives in the driver: a read of a client
 gets the last `ble.set` (or write of a client), at once, with no event.
 * **Syntax:** `ble.set(uuid, value)`: also notifies (or indicates) the
   clients that subscribed (a notification carries the first MTU−3 bytes).
+  Returns `true` if queued cleanly, or `false` if the local BLE TX buffer
+  was temporarily full so the program can retry.
 * **Syntax:** `ble.get(uuid)`: the value, `string`.
 
 ### `ble.disconnect`

@@ -193,12 +193,14 @@ static AStatus esp_ble_scan (AVal opts) {
     return st;
 }
 
-static AStatus esp_ble_set (AVal uuid, AVal v) {
+static AStatus esp_ble_set (AVal uuid, AVal v, AVal* ret) {
     const char* u = NULL;
     const char* s = NULL;
+    bool ok = false;
     AStatus st = esp_str("ble.set", 1, uuid, &u);
     if (st == A_OK) st = esp_str("ble.set", 2, v, &s);
-    if (st == A_OK) st = esp_chk(drv_ble_set(u, (const uint8_t*) s, (int) A_STR_OF(v)->len));
+    if (st == A_OK) st = esp_chk(drv_ble_set(u, (const uint8_t*) s, (int) A_STR_OF(v)->len, &ok));
+    if (st == A_OK) a_set(ret, a_bool(ok));
     return st;
 }
 
@@ -361,9 +363,11 @@ func ble.stop_advertise () {
     `st = esp_chk(drv_ble_stop_advertise());`
 }
 
-;; value: a string (bytes)
+;; value: a string (bytes); returns false if the BLE TX buffer was full (retry later)
 func ble.set (uuid, value) {
-    `st = esp_ble_set($uuid, $value);`
+    var ok = false
+    `st = esp_ble_set($uuid, $value, &$ok);`
+    ok
 }
 
 func ble.get (uuid) {
