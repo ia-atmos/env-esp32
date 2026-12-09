@@ -1,0 +1,165 @@
+;; PCNT: hardware pulse counter and quadrature decoder (units 0..7).
+;;
+;; Counts pulses or quadrature encoder edges in silicon with zero CPU
+;; interrupts per edge, using 32-bit overflow accumulation. Optional
+;; hardware watchpoints emit an event when a unit reaches a target count:
+;;
+;;      :pcnt.reach [unit, count, time]
+;;
+;; Subtag of `:pcnt`.
+
+include "esp32.atm"
+
+```:prelude
+static drv_pcnt_evt_t esp_pcnt_evt;
+
+static AVal esp_pcnt_get (ATab* t, const char* k) {
+    AVal ks = a_strz(k);
+    AVal v  = a_tab_get(t, ks);
+    a_dec(ks);
+    return v;
+}
+
+static AStatus esp_pcnt_setup (AVal unit, AVal pin_a, AVal opts) {
+    int64_t u = 0, pa = 0;
+    AStatus st = esp_int("pcnt.setup", 1, unit, &u);
+    if (st == A_OK) st = esp_int("pcnt.setup", 2, pin_a, &pa);
+    if (st != A_OK) return st;
+
+    drv_pcnt_cfg_t cfg = {
+        .pin_a     = (int) pa,
+        .pin_b     = -1,
+        .mode      = NULL,
+        .pull      = NULL,
+        .invert    = false,
+        .glitch_ns = -1,
+    };
+
+    if (opts.type != A_NIL) {
+        if (opts.type != A_TAB) {
+            return a_error("pcnt.setup : expected a table for options");
+        }
+        ATab* t = A_TAB_OF(opts);
+
+        AVal pb = esp_pcnt_get(t, "pin_b");
+        if (pb.type != A_NIL) {
+            int64_t v = 0;
+            st = esp_int_for("pcnt.setup", "options.pin_b", pb, &v);
+            if (st != A_OK) return st;
+            cfg.pin_b = (int) v;
+        }
+
+        AVal m = esp_pcnt_get(t, "mode");
+        if (m.type != A_NIL) {
+            st = esp_str_for("pcnt.setup", "options.mode", m, &cfg.mode);
+            if (st != A_OK) return st;
+        }
+
+        AVal p = esp_pcnt_get(t, "pull");
+        if (p.type != A_NIL) {
+            st = esp_str_for("pcnt.setup", "options.pull", p, &cfg.pull);
+            if (st != A_OK) return st;
+        }
+
+        AVal inv = esp_pcnt_get(t, "invert");
+        if (inv.type != A_NIL) {
+            cfg.invert = a_truthy(inv);
+        }
+
+        AVal g = esp_pcnt_get(t, "glitch_ns");
+        if (g.type != A_NIL) {
+            int64_t v = 0;
+            st = esp_int_for("pcnt.setup", "options.glitch_ns", g, &v);
+            if (st != A_OK) return st;
+            if (v < 0) {
+                return a_error("pcnt.setup : options.glitch_ns must be non-negative");
+            }
+            cfg.glitch_ns = v;
+        }
+    }
+
+    return esp_chk(drv_pcnt_setup((int) u, &cfg));
+}
+
+static AStatus esp_pcnt_stop (AVal unit) {
+    int64_t u = 0;
+    AStatus st = esp_int("pcnt.stop", 1, unit, &u);
+    if (st == A_OK) st = esp_chk(drv_pcnt_stop((int) u));
+    return st;
+}
+
+static AStatus esp_pcnt_read (AVal unit, AVal* ret) {
+    int64_t u = 0;
+    int32_t c = 0;
+    AStatus st = esp_int("pcnt.read", 1, unit, &u);
+    if (st == A_OK) st = esp_chk(drv_pcnt_read((int) u, &c));
+    if (st == A_OK) a_set(ret, a_int(c));
+    return st;
+}
+
+static AStatus esp_pcnt_clear (AVal unit) {
+    int64_t u = 0;
+    AStatus st = esp_int("pcnt.clear", 1, unit, &u);
+    if (st == A_OK) st = esp_chk(drv_pcnt_clear((int) u));
+    return st;
+}
+
+static AStatus esp_pcnt_watch (AVal unit, AVal target) {
+    int64_t u = 0, tgt = 0;
+    AStatus st = esp_int("pcnt.watch", 1, unit, &u);
+    if (st == A_OK) st = esp_int("pcnt.watch", 2, target, &tgt);
+    if (st == A_OK) st = esp_chk(drv_pcnt_watch((int) u, (int32_t) tgt));
+    return st;
+}
+
+static AStatus esp_pcnt_unwatch (AVal unit) {
+    int64_t u = 0;
+    AStatus st = esp_int("pcnt.unwatch", 1, unit, &u);
+    if (st == A_OK) st = esp_chk(drv_pcnt_unwatch((int) u));
+    return st;
+}
+
+static void esp_pcnt_quit (void) {
+    drv_pcnt_stop_all();
+}
+```
+
+`esp_quit_add(esp_pcnt_quit);`
+
+val pcnt = []
+
+;; options: [pin_b, mode, pull="none", invert=false, glitch_ns=1000]
+func pcnt.setup (unit, io_a, options) {
+    `st = esp_pcnt_setup($unit, $io_a, $options);`
+}
+
+func pcnt.stop (unit) {
+    `st = esp_pcnt_stop($unit);`
+}
+
+func pcnt.read (unit) {
+    var v = nil
+    `st = esp_pcnt_read($unit, &$v);`
+    v
+}
+
+func pcnt.clear (unit) {
+    `st = esp_pcnt_clear($unit);`
+}
+
+func pcnt.watch (unit, target) {
+    `st = esp_pcnt_watch($unit, $target);`
+}
+
+func pcnt.unwatch (unit) {
+    `st = esp_pcnt_unwatch($unit);`
+}
+
+set esp32.drain@(`:number DRV_SRC_PCNT`) = func () {
+    `drv_pcnt_next(&esp_pcnt_evt);`
+    emit(:pcnt.reach [
+        unit  = `:number esp_pcnt_evt.unit`,
+        count = `:number esp_pcnt_evt.count`,
+        time  = `:number esp_pcnt_evt.time_us / A_CLOCK_US`,
+    ])
+}

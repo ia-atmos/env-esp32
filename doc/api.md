@@ -32,7 +32,7 @@ Conventions of every module:
 * Every event is a subtag of its module, as `:gpio.change` of `:gpio`.
 * When the program ends, also with an error, the environment stops each
   included module that holds a resource: `espnow.stop`, `wifi.stop`,
-  `ble.stop`, `preferences.close` and `ir.stop`.
+  `ble.stop`, `preferences.close`, `pcnt.stop` and `ir.stop`.
 
 ---
 
@@ -68,8 +68,10 @@ Conventions of every module:
   * [`ble.scan`](#blescan), [`ble.stop_scan`](#blestop_scan), [`ble.stats`](#blestats)
   * [`ble.connect`](#bleconnect), [`ble.services`](#bleservices), [`ble.read`](#bleread), [`ble.write`](#blewrite), [`ble.subscribe` / `ble.unsubscribe`](#blesubscribe--bleunsubscribe)
 * **[9. debug](#9-debug)**: [`debug.meminfo`](#debugmeminfo), [`debug.Mem`](#debugmem), [`debug.Fps`](#debugfps)
-* **[10. Events](#10-events)**
+* **[10. pcnt](#10-pcnt)**: [`pcnt.setup`](#pcntsetup), [`pcnt.read`](#pcntread), [`pcnt.clear`](#pcntclear), [`pcnt.watch`](#pcntwatch), [`pcnt.unwatch`](#pcntunwatch), [`pcnt.stop`](#pcntstop)
+* **[11. Events](#11-events)**
   * [`:gpio.change`](#gpiochange), [`:gpio.pwm_fade_end`](#gpiopwm_fade_end)
+  * [`:pcnt.reach`](#pcntreach)
   * [`:ir`](#ir)
   * [`:espnow.recv`](#espnowrecv), [`:espnow.send`](#espnowsend-1), [`:espnow.stop`](#espnowstop-1)
   * [`:wifi.*`](#wifi), [`:ble.*`](#ble), [`:sleep.*`](#sleep), [`:debug.fps`](#debugfps-1)
@@ -761,7 +763,76 @@ spawn debug.Mem(:button)    ;; at each :button
 
 ---
 
-## 10. Events
+## 10. `pcnt`
+
+`include "../env/pcnt.atm"`: hardware Pulse Counter (PCNT) units `0` to `7`,
+for quadrature encoders and high-rate pulse counting with zero CPU interrupts
+per edge. Each unit maintains an overflow-free signed 32-bit count and supports
+a hardware watchpoint that emits **[`:pcnt.reach`](#pcntreach)**.
+
+> [!NOTE]
+> A pin owned by `pcnt` should not also be watched with `gpio.watch`. Input-only
+> GPIOs (`34`–`39`) work with `pcnt`, but have no internal pull resistors
+> (`pull="up"`/`"down"` raises an error on them).
+
+### `pcnt.setup`
+Configures and starts a hardware PCNT unit. Calling it on a unit that is already
+active replaces its configuration.
+* **Syntax:** `pcnt.setup(unit, pin_a [, options])`
+* **Arguments:**
+  * `unit`: `integer`, `0` to `7`.
+  * `pin_a`: `integer`, GPIO pin for channel A (or the pulse input).
+  * `options`: an optional table with any of:
+    * `pin_b`: `integer`, GPIO pin for quadrature channel B (`nil` for single-pin pulse counting).
+    * `mode`: `string`:
+      * with `pin_b`: `"x1"`, `"x2"` (default: counts both edges of `pin_a`), or `"x4"` (counts all edges of both pins);
+      * without `pin_b`: `"rising"` (default), `"falling"`, or `"both"`.
+    * `pull`: `"none"` (default), `"up"`, or `"down"`.
+    * `invert`: `boolean` (default `false`), negates the counting direction.
+    * `glitch_ns`: `integer`, `0` to `12787` (default `1000`, `0` disables the hardware glitch filter).
+
+```atmos
+include "../env/pcnt.atm"
+
+pcnt.setup(0, 21, [pin_b=22, mode="x2", pull="up", invert=true])
+pcnt.setup(1, 18, [pin_b=19, mode="x2", pull="up"])
+print(pcnt.read(0), pcnt.read(1))
+```
+
+### `pcnt.read`
+* **Syntax:** `pcnt.read(unit)`
+* **Returns:** `integer`, the current signed 32-bit pulse count.
+
+### `pcnt.clear`
+Resets the count of a unit to `0`.
+* **Syntax:** `pcnt.clear(unit)`
+
+### `pcnt.watch`
+Sets a hardware watchpoint on `unit` (replacing any previous watchpoint on that
+unit): when the signed 32-bit count reaches `target` from either direction,
+**[`:pcnt.reach`](#pcntreach)** is emitted.
+* **Syntax:** `pcnt.watch(unit, target)`
+* **Arguments:**
+  * `target`: `integer`, any signed 32-bit count.
+
+```atmos
+pcnt.watch(0, pcnt.read(0) + 1000)
+val e = await :pcnt.reach [unit=0]
+print("reached", e.count, "at", e.time)
+```
+
+### `pcnt.unwatch`
+Disables the watchpoint on `unit`.
+* **Syntax:** `pcnt.unwatch(unit)`
+
+### `pcnt.stop`
+Stops and releases a PCNT unit (idempotent). The end of the program stops all
+active units.
+* **Syntax:** `pcnt.stop(unit)`
+
+---
+
+## 11. Events
 
 ### `:gpio.change`
 A watched pin changed ([`gpio.watch`](#gpiowatch)).
@@ -772,6 +843,12 @@ A fade ended ([`gpio.fade_pwm`](#gpiofade_pwm)).
 * `:gpio.pwm_fade_end [channel, time]`
 
 Both are subtags of `:gpio`: `await :gpio` awakes on either.
+
+### `:pcnt.reach`
+A watched PCNT unit reached its target count ([`pcnt.watch`](#pcntwatch)).
+* `:pcnt.reach [unit, count, time]`
+
+Subtag of `:pcnt`.
 
 ### `:ir`
 A frame was decoded ([`ir.start`](#irstart)).

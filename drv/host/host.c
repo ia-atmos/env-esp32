@@ -46,6 +46,7 @@
 //      0 sleep rtc_int <key> <val>                 pre-populated RTC int
 //      0 sleep rtc_bool <key> <true|false>         pre-populated RTC bool
 //      0 sleep rtc_str <key> <val>                 pre-populated RTC string
+//      <ms> pcnt <unit> <delta>                    pulse counter moves by <delta>
 //      <ms> quit                                   nothing more happens
 //      # a comment
 //
@@ -215,7 +216,7 @@ static const char* bad_channel (const char* fn, int ch) {
 ///////////////////////////////////////////////////////////////////////////////
 
 typedef enum { P_FADE, P_PIN, P_IR, P_ESPNOW, P_WIFI, P_WIFI_SCAN, P_WIFI_SCAN_FAIL,
-               P_BLE, P_QUIT } pending_kind_t;
+               P_BLE, P_PCNT, P_QUIT } pending_kind_t;
 
 typedef struct {
     int64_t at;
@@ -450,6 +451,11 @@ static void ble_fire (const pending_t* p);
 static bool ble_peer_add (const char* addr, const char* svc, const char* chr,
                           const char* props, const char* value);
 
+#define PCNT_QUEUE_LEN 32
+static drv_pcnt_evt_t Q_PCNT[PCNT_QUEUE_LEN];
+static int Q_PCNT_HEAD = 0, Q_PCNT_N = 0;
+static void pcnt_fire (int unit, int32_t delta);
+
 static void pending_fire (pending_t p) {
     switch (p.kind) {
         case P_FADE: {
@@ -567,6 +573,9 @@ static void pending_fire (pending_t p) {
             break;
         case P_BLE:
             ble_fire(&p);
+            break;
+        case P_PCNT:
+            pcnt_fire(p.a, (int32_t) p.b);
             break;
         case P_QUIT:
             QUIT = true;
@@ -933,6 +942,15 @@ static void script_read (void) {
             } else {
                 script_fail(path, n, line);
             }
+        } else if (!strcmp(what, "pcnt")) {
+            int unit, delta;
+            if (sscanf(rest, "%d %d", &unit, &delta) != 2 ||
+                unit < 0 || unit >= DRV_PCNT_UNITS) {
+                script_fail(path, n, line);
+            }
+            p.kind = P_PCNT;
+            p.a    = unit;
+            p.b    = delta;
         } else if (!strcmp(what, "quit")) {
             p.kind = P_QUIT;
         } else {
@@ -972,7 +990,7 @@ int64_t drv_clock_wait (int64_t max_us) {
     if (QUIT) {
         return -1;
     }
-    if (Q_GPIO.n>0 || Q_IR.n>0 || Q_NOW_N>0 || Q_WIFI_N>0 || Q_BLE_N>0) {
+    if (Q_GPIO.n>0 || Q_IR.n>0 || Q_NOW_N>0 || Q_WIFI_N>0 || Q_BLE_N>0 || Q_PCNT_N>0) {
         return 0;           // the secondaries have events to emit
     }
     int k = pending_next();
@@ -2909,4 +2927,212 @@ void drv_rtc_clear (void) {
     script_read();
     memset(HOST_RTC, 0, sizeof(HOST_RTC));
     trace("sleep.rtc_clear");
+}
+
+///////////////////////////////////////////////////////////////////////////////
+// PCNT (host simulation)
+///////////////////////////////////////////////////////////////////////////////
+
+static struct {
+    bool    active;
+    bool    invert;
+    int32_t count;
+    bool    watching;
+    int32_t target;
+} PCNT[DRV_PCNT_UNITS];
+
+static bool PCNT_INITED = false;
+
+static bool peek_pcnt (int64_t* t) {
+    if (Q_PCNT_N == 0) {
+        return false;
+    }
+    *t = Q_PCNT[Q_PCNT_HEAD].time_us;
+    return true;
+}
+
+static void pcnt_init (void) {
+    if (PCNT_INITED) {
+        return;
+    }
+    drv_source_add(DRV_SRC_PCNT, peek_pcnt);
+    PCNT_INITED = true;
+}
+
+static const char* pcnt_bad_unit (const char* fn, int unit, bool need_active) {
+    if (unit < 0 || unit >= DRV_PCNT_UNITS) {
+        return drv_errf("%s : invalid PCNT unit %d (expected 0..%d)",
+                        fn, unit, DRV_PCNT_UNITS - 1);
+    }
+    if (need_active && !PCNT[unit].active) {
+        return drv_errf("%s : PCNT unit %d is not set up (call pcnt.setup first)",
+                        fn, unit);
+    }
+    return NULL;
+}
+
+static void pcnt_fire (int unit, int32_t delta) {
+    if (unit < 0 || unit >= DRV_PCNT_UNITS || !PCNT[unit].active) {
+        return;
+    }
+    int32_t eff  = PCNT[unit].invert ? -delta : delta;
+    int32_t prev = PCNT[unit].count;
+    PCNT[unit].count += eff;
+    if (PCNT[unit].watching) {
+        int32_t tgt = PCNT[unit].target;
+        bool hit = (eff > 0 && prev < tgt && PCNT[unit].count >= tgt) ||
+                   (eff < 0 && prev > tgt && PCNT[unit].count <= tgt);
+        if (hit && Q_PCNT_N < PCNT_QUEUE_LEN) {
+            drv_pcnt_evt_t e = { .time_us = NOW, .unit = unit, .count = tgt };
+            Q_PCNT[(Q_PCNT_HEAD + Q_PCNT_N++) % PCNT_QUEUE_LEN] = e;
+        }
+    }
+}
+
+const char* drv_pcnt_setup (int unit, const drv_pcnt_cfg_t* cfg) {
+    pcnt_init();
+    const char* e = pcnt_bad_unit("pcnt.setup", unit, false);
+    if (e != NULL) {
+        return e;
+    }
+    if (!valid_pin(cfg->pin_a)) {
+        return drv_errf("pcnt.setup : invalid GPIO pin %d for pin_a", cfg->pin_a);
+    }
+    bool quad = (cfg->pin_b >= 0);
+    if (quad) {
+        if (!valid_pin(cfg->pin_b)) {
+            return drv_errf("pcnt.setup : invalid GPIO pin %d for options.pin_b", cfg->pin_b);
+        }
+        if (cfg->pin_b == cfg->pin_a) {
+            return drv_errf("pcnt.setup : pin_a and options.pin_b must be different");
+        }
+    }
+
+    const char* pull = (cfg->pull != NULL) ? cfg->pull : "none";
+    if (strcmp(pull, "none") && strcmp(pull, "up") && strcmp(pull, "down")) {
+        return drv_errf("pcnt.setup : invalid options.pull '%s' (expected none, up or down)", pull);
+    }
+    if (strcmp(pull, "none")) {
+        if (!valid_output_pin(cfg->pin_a)) {
+            return drv_errf("pcnt.setup : GPIO pin %d has no internal pull resistor", cfg->pin_a);
+        }
+        if (quad && !valid_output_pin(cfg->pin_b)) {
+            return drv_errf("pcnt.setup : GPIO pin %d has no internal pull resistor", cfg->pin_b);
+        }
+    }
+
+    const char* mode;
+    if (quad) {
+        mode = (cfg->mode != NULL) ? cfg->mode : "x2";
+        if (strcmp(mode, "x1") && strcmp(mode, "x2") && strcmp(mode, "x4")) {
+            return drv_errf("pcnt.setup : invalid quadrature options.mode '%s' "
+                            "(expected x1, x2 or x4)", mode);
+        }
+    } else {
+        mode = (cfg->mode != NULL) ? cfg->mode : "rising";
+        if (strcmp(mode, "rising") && strcmp(mode, "falling") && strcmp(mode, "both")) {
+            return drv_errf("pcnt.setup : invalid options.mode '%s' "
+                            "(expected rising, falling or both)", mode);
+        }
+    }
+
+    int64_t glitch = (cfg->glitch_ns < 0) ? 1000 : cfg->glitch_ns;
+    if (glitch > DRV_PCNT_GLITCH_MAX) {
+        return drv_errf("pcnt.setup : options.glitch_ns must be <= %d ns",
+                        DRV_PCNT_GLITCH_MAX);
+    }
+
+    PCNT[unit].active   = true;
+    PCNT[unit].invert   = cfg->invert;
+    PCNT[unit].count    = 0;
+    PCNT[unit].watching = false;
+    PCNT[unit].target   = 0;
+    if (quad) {
+        trace("pcnt.setup %d a=%d b=%d mode=%s pull=%s invert=%d glitch=%lld",
+              unit, cfg->pin_a, cfg->pin_b, mode, pull,
+              cfg->invert ? 1 : 0, (long long) glitch);
+    } else {
+        trace("pcnt.setup %d a=%d mode=%s pull=%s invert=%d glitch=%lld",
+              unit, cfg->pin_a, mode, pull,
+              cfg->invert ? 1 : 0, (long long) glitch);
+    }
+    return NULL;
+}
+
+const char* drv_pcnt_stop (int unit) {
+    pcnt_init();
+    const char* e = pcnt_bad_unit("pcnt.stop", unit, false);
+    if (e != NULL) {
+        return e;
+    }
+    if (PCNT[unit].active) {
+        PCNT[unit].active   = false;
+        PCNT[unit].watching = false;
+        PCNT[unit].count    = 0;
+        trace("pcnt.stop %d", unit);
+    }
+    return NULL;
+}
+
+void drv_pcnt_stop_all (void) {
+    if (!PCNT_INITED) {
+        return;
+    }
+    for (int i = 0; i < DRV_PCNT_UNITS; i++) {
+        (void) drv_pcnt_stop(i);
+    }
+}
+
+const char* drv_pcnt_read (int unit, int32_t* count) {
+    pcnt_init();
+    const char* e = pcnt_bad_unit("pcnt.read", unit, true);
+    if (e != NULL) {
+        return e;
+    }
+    *count = PCNT[unit].count;
+    return NULL;
+}
+
+const char* drv_pcnt_clear (int unit) {
+    pcnt_init();
+    const char* e = pcnt_bad_unit("pcnt.clear", unit, true);
+    if (e != NULL) {
+        return e;
+    }
+    PCNT[unit].count = 0;
+    trace("pcnt.clear %d", unit);
+    return NULL;
+}
+
+const char* drv_pcnt_watch (int unit, int32_t target) {
+    pcnt_init();
+    const char* e = pcnt_bad_unit("pcnt.watch", unit, true);
+    if (e != NULL) {
+        return e;
+    }
+    PCNT[unit].watching = true;
+    PCNT[unit].target   = target;
+    trace("pcnt.watch %d %d", unit, (int) target);
+    return NULL;
+}
+
+const char* drv_pcnt_unwatch (int unit) {
+    pcnt_init();
+    const char* e = pcnt_bad_unit("pcnt.unwatch", unit, true);
+    if (e != NULL) {
+        return e;
+    }
+    PCNT[unit].watching = false;
+    trace("pcnt.unwatch %d", unit);
+    return NULL;
+}
+
+bool drv_pcnt_next (drv_pcnt_evt_t* evt) {
+    if (Q_PCNT_N == 0) {
+        return false;
+    }
+    *evt = Q_PCNT[Q_PCNT_HEAD];
+    Q_PCNT_HEAD = (Q_PCNT_HEAD + 1) % PCNT_QUEUE_LEN;
+    Q_PCNT_N--;
+    return true;
 }

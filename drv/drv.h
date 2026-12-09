@@ -69,6 +69,7 @@ typedef enum {
     DRV_SRC_ESPNOW,
     DRV_SRC_WIFI,
     DRV_SRC_BLE,
+    DRV_SRC_PCNT,
     DRV_SRC_MAX
 } drv_src_t;
 
@@ -124,6 +125,37 @@ const char* drv_pwm_fade   (int channel, int duty, int duration_ms);
 
 // Pin changes and completed fades, in order.
 bool drv_gpio_next (drv_evt_t* evt);
+
+///////////////////////////////////////////////////////////////////////////////
+// PCNT (hardware pulse counter / quadrature decoder)
+///////////////////////////////////////////////////////////////////////////////
+
+#define DRV_PCNT_UNITS       8      // hardware units on ESP32 (0..7)
+#define DRV_PCNT_GLITCH_MAX  12787  // max hardware glitch filter in ns (80 MHz APB)
+
+typedef struct {
+    int64_t time_us;
+    int     unit;
+    int32_t count;
+} drv_pcnt_evt_t;
+
+typedef struct {
+    int         pin_a;
+    int         pin_b;          // < 0 for single-pin pulse counter
+    const char* mode;           // NULL for default ("x2" w/ pin_b, "rising" without)
+    const char* pull;           // NULL or "none", "up", "down"
+    bool        invert;         // negate count direction
+    int64_t     glitch_ns;      // < 0 for default (1000 ns), 0 disables
+} drv_pcnt_cfg_t;
+
+const char* drv_pcnt_setup    (int unit, const drv_pcnt_cfg_t* cfg);
+const char* drv_pcnt_stop     (int unit);
+void        drv_pcnt_stop_all (void);
+const char* drv_pcnt_read     (int unit, int32_t* count);
+const char* drv_pcnt_clear    (int unit);
+const char* drv_pcnt_watch    (int unit, int32_t target);
+const char* drv_pcnt_unwatch  (int unit);
+bool        drv_pcnt_next     (drv_pcnt_evt_t* evt);
 
 ///////////////////////////////////////////////////////////////////////////////
 // IR RECEIVER
