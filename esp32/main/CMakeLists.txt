@@ -9,7 +9,7 @@ set(ATMOS_APP  "${REPO}/app/init.atm" CACHE FILEPATH "the Atmos program")
 # 16 bytes each: app/init.atm needs fewer than 64 (measured on the host)
 set(ATMOS_STK  1024 CACHE STRING "entries of the value stack of the runtime")
 # reals as C float, in the single-precision FPU of the ESP32 (atmos-lang#3)
-option(ATMOS_REAL_FLOAT "reals are 32-bit floats" OFF)
+option(ATMOS_REAL_FLOAT "reals are 32-bit floats" ON)
 # integers of 32 bits (with ATMOS_REAL_FLOAT, a value has 8 bytes instead
 # of 16), and the time in milliseconds (with 32-bit integers, the time
 # since boot in microseconds would wrap after 35 minutes): use both

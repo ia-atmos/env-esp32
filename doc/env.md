@@ -214,7 +214,7 @@ generated C and the drivers must be built with the same ones:
 
 | Option | Board (`idf.py -D...=ON`) | Host (`make test`) | Effect |
 |---|---|---|---|
-| reals of 32 bits | `ATMOS_REAL_FLOAT` | `ATMOS_FLOAT=32` | a real is a C `float`, in the FPU of the ESP32 |
+| reals of 32 bits | `ATMOS_REAL_FLOAT` *(default ON)* | `ATMOS_FLOAT=32` | a real is a C `float`, in the FPU of the ESP32 |
 | integers of 32 bits | `ATMOS_INT_32` | `ATMOS_INTEGER=32` | with 32-bit reals, a value has 8 bytes instead of 16 |
 | time in milliseconds | `ATMOS_TIME_MS` | `ATMOS_CLOCK=ms` | timers, the time emitted and the `time` of the events are in ms |
 
