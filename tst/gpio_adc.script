@@ -1,0 +1,10 @@
+# simulated raw ADC values (0..4095) for direct and muxed pins
+0  adc 34 500
+0  adc 35 1200
+0  adc 36 0 110
+0  adc 36 2 220
+0  adc 36 3 3900
+0  adc 36 5 550
+0  adc 36 7 770
+15 adc 34 3800
+15 adc 36 3 400

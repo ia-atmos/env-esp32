@@ -1,0 +1,74 @@
+;; Manual board test: event-driven background ADC scanner (gpio.watch_adc).
+;;
+;; Configures sem_perna's exact sensor layout:
+;;   - 74HC4051 8-channel mux on GPIO 36 (select pins S0=17, S1=16, S2=4)
+;;   - 2 direct side sensors on GPIO 34 and GPIO 35
+;; Runs at 1 kHz (period=1ms) on Core 1 so Atmos on Core 0 spends ~0 us
+;; waiting for ADC, and prints live timing + raw readings every second.
+;;
+;; Press BOOT (GPIO 0) to toggle watching GPIO 34 on/off live.
+;;
+;; Build & flash:
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/adc_watch.atm build flash monitor
+
+include "../../env/gpio.atm"
+include "../../env/uart.atm"
+
+uart.start(0)
+print("=== gpio.watch_adc 1 kHz mux benchmark (8 mux + 2 side = 10 ch) ===")
+
+gpio.setup(0, "input_pullup")
+gpio.watch(0, "falling")
+
+gpio.watch_adc([
+    [pin=36, mux=[17, 16, 4], channels=[0, 1, 2, 3, 4, 5, 6, 7]],
+    34,
+    35,
+], [period=1ms])
+
+var watch34 = true
+spawn {
+    loop {
+        await :gpio.change [pin=0, edge="falling"]
+        set watch34 = !watch34
+        if watch34 {
+            gpio.watch_adc(34)
+            uart.write(0, "[BOOT] re-enabled GPIO 34\r\n")
+        } else {
+            gpio.unwatch_adc(34)
+            uart.write(0, "[BOOT] unwatched GPIO 34 (other keys unchanged)\r\n")
+        }
+        await(200ms)
+    }
+}
+
+var sec = 0
+loop {
+    set sec = sec + 1
+    var lo = 999999999
+    var hi = 0
+    var sum = 0
+    var last = nil
+    val e0 = await :gpio.adc
+    var prev = e0.time
+
+    loop i in 1000 {
+        val e = await :gpio.adc
+        val dt = e.time - prev
+        set prev = e.time
+        if dt < lo { set lo = dt }
+        if dt > hi { set hi = dt }
+        set sum = sum + dt
+        set last = e.values
+    }
+
+    val m = last[36]
+    val v34 = if last[34] == nil => -1 => last[34]
+    val msg = string.format(
+        "[#%d] dt min=%4d avg=%.1f max=%4d us | mux=[%d,%d,%d,%d,%d,%d,%d,%d] 34=%d 35=%d\r\n",
+        sec, lo, sum / 1000, hi,
+        m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
+        v34, last[35]
+    )
+    uart.write(0, msg)
+}
