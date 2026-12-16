@@ -10,22 +10,22 @@ gpio.watch_adc([
 ], [period=10ms, atten="12db"])
 
 val e1 = await :gpio.adc
-print(:scan1, e1.time, e1.values[34], e1.values[35],
-      e1.values[36][0], e1.values[36][3], e1.values[36][7])
+print(:scan1, e1.time, e1.values@34, e1.values@35,
+      e1.values@36@0, e1.values@36@3, e1.values@36@7)
 
 ;; 2) Values update on next scan
 val e2 = await :gpio.adc
-print(:scan2, e2.time, e2.values[34], e2.values[35], e2.values[36][3])
+print(:scan2, e2.time, e2.values@34, e2.values@35, e2.values@36@3)
 
 ;; 3) Unwatching one pin removes only its key; other keys do not shift
 gpio.unwatch_adc(34)
 val e3 = await :gpio.adc
-print(:after_unwatch34, e3.time, e3.values[34], e3.values[35], e3.values[36][0])
+print(:after_unwatch34, e3.time, e3.values@34, e3.values@35, e3.values@36@0)
 
 ;; 4) Update mux pin to a non-contiguous channel subset & add a new direct pin
 gpio.watch_adc(36, [mux=[17, 16, 4], channels=[2, 5]])
 val e4 = await :gpio.adc
-print(:subset, e4.time, e4.values[36][0], e4.values[36][2], e4.values[36][5], e4.values[35])
+print(:subset, e4.time, e4.values@36@0, e4.values@36@2, e4.values@36@5, e4.values@35)
 
 ;; 5) Validation errors (leave active watch intact)
 val ok1, err1 = catch true { gpio.watch_adc(18) }

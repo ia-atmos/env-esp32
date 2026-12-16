@@ -208,9 +208,9 @@ gpio.watch_adc([
 ], [period=1ms])
 
 val e = await :gpio.adc
-val line0 = e.values[36][0]   ;; mux channel 0 on GPIO 36
-val left  = e.values[34]      ;; direct GPIO 34
-val right = e.values[35]      ;; direct GPIO 35
+val line0 = e.values@36@0     ;; mux channel 0 on GPIO 36
+val left  = e.values@34       ;; direct GPIO 34
+val right = e.values@35       ;; direct GPIO 35
 ```
 
 ### `gpio.unwatch_adc`
@@ -954,8 +954,9 @@ A watched pin changed ([`gpio.watch`](#gpiowatch)).
 ### `:gpio.adc`
 A periodic background ADC scan completed ([`gpio.watch_adc`](#gpiowatch_adc)).
 * `:gpio.adc [values, time]`: `values` is a table keyed by GPIO pin number —
-  `values[pin]` is the integer reading (`0`–`4095`) for a direct pin, or a
-  table mapping mux channel number (`0`–`15`) to reading for a muxed pin.
+  `values@pin` is the integer reading (`0`–`4095`) for a direct pin, or a
+  table mapping mux channel number (`0`–`15`) to reading (`values@pin@ch`)
+  for a muxed pin.
 
 ### `:gpio.pwm_fade_end`
 A fade ended ([`gpio.fade_pwm`](#gpiofade_pwm)).

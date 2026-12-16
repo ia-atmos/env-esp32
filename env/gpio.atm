@@ -397,8 +397,8 @@ func gpio.read_adc (io, atten) {
 }
 
 ;; Periodic background ADC scan (direct pins and/or external analog muxes).
-;; Emits :gpio.adc [values, time], where values[pin] is the reading (or a table
-;; mapping mux channel -> reading for muxed pins).
+;; Emits :gpio.adc [values, time], where values@pin is the reading (or a table
+;; mapping mux channel -> reading, values@pin@ch, for muxed pins).
 func gpio.watch_adc (spec, options) {
     `st = esp_gpio_watch_adc($spec, $options);`
 }

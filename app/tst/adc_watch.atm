@@ -62,13 +62,13 @@ loop {
         set last = e.values
     }
 
-    val m = last[36]
-    val v34 = if last[34] == nil => -1 => last[34]
+    val m = last@36
+    val v34 = if last@34 == nil => -1 => last@34
     val msg = string.format(
         "[#%d] dt min=%4d avg=%.1f max=%4d us | mux=[%d,%d,%d,%d,%d,%d,%d,%d] 34=%d 35=%d\r\n",
         sec, lo, sum / 1000, hi,
-        m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
-        v34, last[35]
+        m@0, m@1, m@2, m@3, m@4, m@5, m@6, m@7,
+        v34, last@35
     )
     uart.write(0, msg)
 }
