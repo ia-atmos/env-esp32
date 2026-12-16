@@ -10,6 +10,8 @@
 include "esp32.atm"
 
 ```:prelude
+#include <string.h>
+
 static drv_evt_t     esp_gpio_evt;
 static drv_adc_evt_t esp_adc_evt;
 
