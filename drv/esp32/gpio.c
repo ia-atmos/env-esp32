@@ -13,6 +13,8 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "soc/soc_caps.h"
 
 #include "drv.h"
@@ -32,6 +34,41 @@ static adc_oneshot_unit_handle_t s_adc1 = NULL;
 static adc_oneshot_unit_handle_t s_adc2 = NULL;
 static int8_t s_adc1_atten[MAX_ADC_CHANNELS] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
 static int8_t s_adc2_atten[MAX_ADC_CHANNELS] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+static SemaphoreHandle_t s_adc_mtx = NULL;
+
+// Background ADC scanner state (pinned to core 1 on dual-core chips so Atmos
+// and NimBLE on core 0 see ~0 us ADC latency).
+typedef struct {
+    int8_t                    pin;
+    int8_t                    mux_ch;       // -1 if direct pin, else 0..15
+    int8_t                    mux_n;
+    int8_t                    mux_pins[DRV_ADC_MAX_MUX_PINS];
+    adc_oneshot_unit_handle_t handle;
+    adc_channel_t             adc_ch;
+} adc_step_t;
+
+typedef struct {
+    int     pin;
+    adc_atten_t atten;
+    int     mux_n;
+    int     mux_pins[DRV_ADC_MAX_MUX_PINS];
+    int     ch_n;
+    uint8_t channels[DRV_ADC_MAX_SAMPLES];
+} adc_watch_entry_t;
+
+static portMUX_TYPE       s_adc_spinlock = portMUX_INITIALIZER_UNLOCKED;
+static drv_adc_evt_t      s_adc_latest;
+static bool               s_adc_ready = false;
+static bool               s_adc_source_added = false;
+static adc_watch_entry_t  s_watch_entries[DRV_ADC_MAX_SAMPLES];
+static int                s_watch_n = 0;
+static adc_step_t         s_steps[DRV_ADC_MAX_SAMPLES];
+static int                s_steps_n = 0;
+static int64_t            s_period_us = 10000;
+static TaskHandle_t       s_adc_task = NULL;
+static esp_timer_handle_t s_adc_timer = NULL;
+static SemaphoreHandle_t  s_adc_done = NULL;
+static volatile bool      s_adc_stop = false;
 
 typedef struct {
     bool configured;
@@ -58,6 +95,7 @@ static void init (void) {
         return;
     }
     s_queue = xQueueCreate(EVENT_QUEUE_LEN, sizeof(drv_evt_t));
+    s_adc_mtx = xSemaphoreCreateMutex();
     drv_source_add(DRV_SRC_GPIO, peek);
     for (int i=0; i<LEDC_CHANNEL_MAX; i++) {
         s_pwm[i] = (pwm_channel_t) { 0 };
@@ -255,27 +293,33 @@ const char* drv_gpio_unwatch (int pin) {
 // ADC
 ///////////////////////////////////////////////////////////////////////////////
 
-const char* drv_gpio_read_adc (int pin, const char* atten, int* raw) {
-    adc_atten_t a;
+static const char* adc_parse_atten (const char* fn, const char* atten,
+                                    adc_atten_t* out) {
     if (atten==NULL || !strcmp(atten,"11db") || !strcmp(atten,"12db")) {
-        a = ADC_ATTEN_DB_12;
+        *out = ADC_ATTEN_DB_12;
     } else if (!strcmp(atten, "0db")) {
-        a = ADC_ATTEN_DB_0;
+        *out = ADC_ATTEN_DB_0;
     } else if (!strcmp(atten, "2.5db")) {
-        a = ADC_ATTEN_DB_2_5;
+        *out = ADC_ATTEN_DB_2_5;
     } else if (!strcmp(atten, "6db")) {
-        a = ADC_ATTEN_DB_6;
+        *out = ADC_ATTEN_DB_6;
     } else {
-        return drv_errf("gpio.read_adc : invalid attenuation "
-                        "(expected 0db, 2.5db, 6db, 11db, 12db)");
+        return drv_errf("%s : invalid attenuation "
+                        "(expected 0db, 2.5db, 6db, 11db, 12db)", fn);
     }
+    return NULL;
+}
 
+// Caller must hold s_adc_mtx.
+static const char* adc_prepare_locked (const char* fn, int pin, adc_atten_t a,
+                                       adc_oneshot_unit_handle_t* out_h,
+                                       adc_channel_t* out_ch) {
     adc_unit_t unit;
     adc_channel_t ch;
     esp_err_t err = adc_oneshot_io_to_channel(pin, &unit, &ch);
     if (err != ESP_OK) {
-        return drv_errf("gpio.read_adc : GPIO pin %d is not supported by ADC: %s",
-                        pin, esp_err_to_name(err));
+        return drv_errf("%s : GPIO pin %d is not supported by ADC: %s",
+                        fn, pin, esp_err_to_name(err));
     }
 
     adc_oneshot_unit_handle_t* h;
@@ -287,7 +331,7 @@ const char* drv_gpio_read_adc (int pin, const char* atten, int* raw) {
         h = &s_adc2;
         cache = s_adc2_atten;
     } else {
-        return drv_errf("gpio.read_adc : unknown ADC unit %d", unit);
+        return drv_errf("%s : unknown ADC unit %d", fn, unit);
     }
     if (*h == NULL) {
         adc_oneshot_unit_init_cfg_t cfg = {
@@ -297,7 +341,7 @@ const char* drv_gpio_read_adc (int pin, const char* atten, int* raw) {
         };
         err = adc_oneshot_new_unit(&cfg, h);
         if (err != ESP_OK) {
-            return fail("gpio.read_adc", "adc_oneshot_new_unit", err);
+            return fail(fn, "adc_oneshot_new_unit", err);
         }
     }
     bool cached = (ch>=0 && ch<MAX_ADC_CHANNELS);
@@ -308,14 +352,471 @@ const char* drv_gpio_read_adc (int pin, const char* atten, int* raw) {
         };
         err = adc_oneshot_config_channel(*h, ch, &cfg);
         if (err != ESP_OK) {
-            return fail("gpio.read_adc", "adc_oneshot_config_channel", err);
+            return fail(fn, "adc_oneshot_config_channel", err);
         }
         if (cached) {
             cache[ch] = (int8_t)a;
         }
     }
-    err = adc_oneshot_read(*h, ch, raw);
+    *out_h  = *h;
+    *out_ch = ch;
+    return NULL;
+}
+
+const char* drv_gpio_read_adc (int pin, const char* atten, int* raw) {
+    init();
+    adc_atten_t a;
+    const char* e = adc_parse_atten("gpio.read_adc", atten, &a);
+    if (e != NULL) {
+        return e;
+    }
+    xSemaphoreTake(s_adc_mtx, portMAX_DELAY);
+    adc_oneshot_unit_handle_t h = NULL;
+    adc_channel_t ch = 0;
+    e = adc_prepare_locked("gpio.read_adc", pin, a, &h, &ch);
+    esp_err_t err = ESP_OK;
+    if (e == NULL) {
+        err = adc_oneshot_read(h, ch, raw);
+    }
+    xSemaphoreGive(s_adc_mtx);
+    if (e != NULL) {
+        return e;
+    }
     return (err == ESP_OK) ? NULL : fail("gpio.read_adc", "adc_oneshot_read", err);
+}
+
+static bool adc_peek (int64_t* time_us) {
+    bool ready;
+    portENTER_CRITICAL(&s_adc_spinlock);
+    ready = s_adc_ready;
+    if (ready) {
+        *time_us = s_adc_latest.time_us;
+    }
+    portEXIT_CRITICAL(&s_adc_spinlock);
+    return ready;
+}
+
+bool drv_gpio_adc_next (drv_adc_evt_t* evt) {
+    bool ready;
+    portENTER_CRITICAL(&s_adc_spinlock);
+    ready = s_adc_ready;
+    if (ready) {
+        *evt = s_adc_latest;
+        s_adc_ready = false;
+    }
+    portEXIT_CRITICAL(&s_adc_spinlock);
+    return ready;
+}
+
+static inline void adc_select_mux (const adc_step_t* s) {
+    for (int b = 0; b < s->mux_n; b++) {
+        gpio_set_level((gpio_num_t)s->mux_pins[b], (s->mux_ch >> b) & 1);
+    }
+}
+
+static void IRAM_ATTR adc_timer_cb (void* arg) {
+    (void) arg;
+    TaskHandle_t t = s_adc_task;
+    if (t == NULL) {
+        return;
+    }
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(t, &woken);
+    if (woken == pdTRUE) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+static bool adc_wait_us (int64_t wait_us) {
+    if (s_adc_stop) {
+        return false;
+    }
+    if (wait_us <= 0) {
+        return true;
+    }
+    (void) esp_timer_stop(s_adc_timer);
+    (void) ulTaskNotifyTake(pdTRUE, 0);
+    if (s_adc_stop) {
+        return false;
+    }
+    if (esp_timer_start_once(s_adc_timer, (uint64_t)wait_us) != ESP_OK) {
+        return !s_adc_stop;
+    }
+    if (s_adc_stop) {
+        (void) esp_timer_stop(s_adc_timer);
+        return false;
+    }
+    while (!s_adc_stop) {
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)) > 0) {
+            break;
+        }
+    }
+    return !s_adc_stop;
+}
+
+static void adc_scan_task (void* arg) {
+    (void) arg;
+    int n = s_steps_n;
+    int64_t period_us = s_period_us;
+    int64_t step_us = period_us;
+    if (n > 1) {
+        step_us = period_us / n;
+        if (step_us > 100) {
+            step_us = 100;
+        }
+        if (step_us < 20) {
+            step_us = 20;
+        }
+    }
+
+    // Pre-select step 0 if muxed and let it settle without busy-waiting
+    if (n > 0 && s_steps[0].mux_n > 0) {
+        adc_select_mux(&s_steps[0]);
+        if (!adc_wait_us(step_us)) {
+            goto exit_task;
+        }
+    }
+
+    int64_t scan_start = esp_timer_get_time();
+    while (!s_adc_stop) {
+        drv_adc_evt_t evt;
+        evt.count = n;
+
+        for (int i = 0; i < n && !s_adc_stop; i++) {
+            const adc_step_t* s = &s_steps[i];
+            int raw = 0;
+            xSemaphoreTake(s_adc_mtx, portMAX_DELAY);
+            (void) adc_oneshot_read(s->handle, s->adc_ch, &raw);
+            xSemaphoreGive(s_adc_mtx);
+
+            if (raw < 0) {
+                raw = 0;
+            } else if (raw > 4095) {
+                raw = 4095;
+            }
+            evt.pins[i]   = s->pin;
+            evt.mux_ch[i] = s->mux_ch;
+            evt.values[i] = (uint16_t) raw;
+
+            // Switch mux right away for the next step so it settles while sleeping
+            const adc_step_t* next = &s_steps[(i + 1) % n];
+            if (next->mux_n > 0) {
+                adc_select_mux(next);
+            }
+
+            if (i + 1 < n) {
+                int64_t now = esp_timer_get_time();
+                int64_t target = scan_start + (int64_t)(i + 1) * step_us;
+                int64_t wait = target - now;
+                if (wait < 15 && next->mux_n > 0) {
+                    wait = 15;
+                }
+                if (wait > 0 && !adc_wait_us(wait)) {
+                    goto exit_task;
+                }
+            }
+        }
+        if (s_adc_stop) {
+            break;
+        }
+
+        int64_t finished = esp_timer_get_time();
+        evt.time_us = finished;
+        portENTER_CRITICAL(&s_adc_spinlock);
+        s_adc_latest = evt;
+        s_adc_ready  = true;
+        portEXIT_CRITICAL(&s_adc_spinlock);
+        drv_clock_wake();
+
+        scan_start += period_us;
+        int64_t wait = scan_start - finished;
+        if (wait <= 0) {
+            wait = (s_steps[0].mux_n > 0) ? 15 : 1;
+            scan_start = finished + wait;
+        }
+        if (!adc_wait_us(wait)) {
+            break;
+        }
+    }
+
+exit_task:
+    (void) esp_timer_stop(s_adc_timer);
+    xSemaphoreGive(s_adc_done);
+    vTaskDelete(NULL);
+}
+
+static void adc_stop_worker (void) {
+    if (s_adc_task != NULL) {
+        s_adc_stop = true;
+        if (s_adc_timer != NULL) {
+            (void) esp_timer_stop(s_adc_timer);
+        }
+        xTaskNotifyGive(s_adc_task);
+        xSemaphoreTake(s_adc_done, portMAX_DELAY);
+        s_adc_task = NULL;
+    }
+    portENTER_CRITICAL(&s_adc_spinlock);
+    s_adc_ready = false;
+    portEXIT_CRITICAL(&s_adc_spinlock);
+}
+
+static const char* adc_start_worker (void) {
+    if (s_steps_n <= 0) {
+        return NULL;
+    }
+    if (s_adc_done == NULL) {
+        s_adc_done = xSemaphoreCreateBinary();
+        if (s_adc_done == NULL) {
+            return drv_errf("gpio.watch_adc : out of memory");
+        }
+    }
+    if (s_adc_timer == NULL) {
+        esp_timer_create_args_t args = {
+            .callback        = adc_timer_cb,
+            .arg             = NULL,
+            .dispatch_method = ESP_TIMER_ISR,
+            .name            = "adc_scan",
+        };
+        esp_err_t err = esp_timer_create(&args, &s_adc_timer);
+        if (err != ESP_OK) {
+            return fail("gpio.watch_adc", "esp_timer_create", err);
+        }
+    }
+    if (!s_adc_source_added) {
+        drv_source_add(DRV_SRC_ADC, adc_peek);
+        s_adc_source_added = true;
+    }
+    s_adc_stop = false;
+    (void) xSemaphoreTake(s_adc_done, 0);
+#if CONFIG_FREERTOS_UNICORE
+    BaseType_t core = 0;
+#else
+    BaseType_t core = 1;
+#endif
+    BaseType_t ok = xTaskCreatePinnedToCore(
+        adc_scan_task, "adc_scan", 3072, NULL, 5, &s_adc_task, core);
+    if (ok != pdPASS) {
+        s_adc_task = NULL;
+        return drv_errf("gpio.watch_adc : failed to start scanner task");
+    }
+    return NULL;
+}
+
+static const char* adc_build_steps (const char* fn,
+                                    const adc_watch_entry_t* list, int n,
+                                    adc_step_t* out, int* out_n) {
+    int total = 0;
+    xSemaphoreTake(s_adc_mtx, portMAX_DELAY);
+    for (int i = 0; i < n; i++) {
+        adc_oneshot_unit_handle_t h = NULL;
+        adc_channel_t ch = 0;
+        const char* e = adc_prepare_locked(fn, list[i].pin, list[i].atten, &h, &ch);
+        if (e != NULL) {
+            xSemaphoreGive(s_adc_mtx);
+            return e;
+        }
+        if (list[i].mux_n == 0) {
+            if (total >= DRV_ADC_MAX_SAMPLES) {
+                xSemaphoreGive(s_adc_mtx);
+                return drv_errf("%s : at most %d ADC samples per scan",
+                                fn, DRV_ADC_MAX_SAMPLES);
+            }
+            out[total++] = (adc_step_t) {
+                .pin    = (int8_t) list[i].pin,
+                .mux_ch = -1,
+                .mux_n  = 0,
+                .handle = h,
+                .adc_ch = ch,
+            };
+        } else {
+            for (int j = 0; j < list[i].ch_n; j++) {
+                if (total >= DRV_ADC_MAX_SAMPLES) {
+                    xSemaphoreGive(s_adc_mtx);
+                    return drv_errf("%s : at most %d ADC samples per scan",
+                                    fn, DRV_ADC_MAX_SAMPLES);
+                }
+                adc_step_t s = {
+                    .pin    = (int8_t) list[i].pin,
+                    .mux_ch = (int8_t) list[i].channels[j],
+                    .mux_n  = (int8_t) list[i].mux_n,
+                    .handle = h,
+                    .adc_ch = ch,
+                };
+                for (int b = 0; b < list[i].mux_n; b++) {
+                    s.mux_pins[b] = (int8_t) list[i].mux_pins[b];
+                }
+                out[total++] = s;
+            }
+        }
+    }
+    xSemaphoreGive(s_adc_mtx);
+    *out_n = total;
+    return NULL;
+}
+
+const char* drv_gpio_watch_adc (const drv_adc_entry_t* entries, int count,
+                                int64_t period_us) {
+    init();
+    if (entries == NULL || count <= 0) {
+        return drv_errf("gpio.watch_adc : expected at least one ADC pin");
+    }
+    if (period_us > 0 && period_us < 100) {
+        return drv_errf("gpio.watch_adc : period must be at least 100 us");
+    }
+
+    // Merge into a candidate list so validation failures never corrupt active state
+    adc_watch_entry_t cand[DRV_ADC_MAX_SAMPLES];
+    int cand_n = s_watch_n;
+    memcpy(cand, s_watch_entries, sizeof(adc_watch_entry_t) * cand_n);
+
+    for (int i = 0; i < count; i++) {
+        const drv_adc_entry_t* in = &entries[i];
+        adc_atten_t a;
+        const char* e = adc_parse_atten("gpio.watch_adc", in->atten, &a);
+        if (e != NULL) {
+            return e;
+        }
+        adc_unit_t unit;
+        adc_channel_t ch;
+        esp_err_t err = adc_oneshot_io_to_channel(in->pin, &unit, &ch);
+        if (err != ESP_OK) {
+            return drv_errf("gpio.watch_adc : GPIO pin %d is not supported by ADC: %s",
+                            in->pin, esp_err_to_name(err));
+        }
+        if (in->mux_n < 0 || in->mux_n > DRV_ADC_MAX_MUX_PINS) {
+            return drv_errf("gpio.watch_adc : mux expects 1 to %d select pins",
+                            DRV_ADC_MAX_MUX_PINS);
+        }
+        if (in->mux_n > 0) {
+            for (int b = 0; b < in->mux_n; b++) {
+                int mp = in->mux_pins[b];
+                if (!valid_output_pin(mp)) {
+                    return drv_errf("gpio.watch_adc : mux pin %d cannot be used as output", mp);
+                }
+                if (mp == in->pin) {
+                    return drv_errf("gpio.watch_adc : mux pin %d conflicts with ADC pin", mp);
+                }
+            }
+            int max_ch = 1 << in->mux_n;
+            if (in->ch_n <= 0 || in->ch_n > DRV_ADC_MAX_SAMPLES) {
+                return drv_errf("gpio.watch_adc : mux expects 1 to %d channels",
+                                DRV_ADC_MAX_SAMPLES);
+            }
+            for (int j = 0; j < in->ch_n; j++) {
+                if (in->channels[j] >= max_ch) {
+                    return drv_errf("gpio.watch_adc : mux channel %d out of range (0..%d)",
+                                    (int)in->channels[j], max_ch - 1);
+                }
+            }
+        }
+
+        adc_watch_entry_t item = {
+            .pin   = in->pin,
+            .atten = a,
+            .mux_n = in->mux_n,
+            .ch_n  = in->ch_n,
+        };
+        for (int b = 0; b < in->mux_n; b++) {
+            item.mux_pins[b] = in->mux_pins[b];
+        }
+        for (int j = 0; j < in->ch_n; j++) {
+            item.channels[j] = in->channels[j];
+        }
+
+        int pos = -1;
+        for (int k = 0; k < cand_n; k++) {
+            if (cand[k].pin == item.pin) {
+                pos = k;
+                break;
+            }
+        }
+        if (pos >= 0) {
+            cand[pos] = item;
+        } else {
+            if (cand_n >= DRV_ADC_MAX_SAMPLES) {
+                return drv_errf("gpio.watch_adc : at most %d ADC samples per scan",
+                                DRV_ADC_MAX_SAMPLES);
+            }
+            cand[cand_n++] = item;
+        }
+    }
+
+    // Check total sample count before touching hardware or stopping the worker
+    int total = 0;
+    for (int i = 0; i < cand_n; i++) {
+        total += (cand[i].mux_n > 0) ? cand[i].ch_n : 1;
+    }
+    if (total > DRV_ADC_MAX_SAMPLES) {
+        return drv_errf("gpio.watch_adc : at most %d ADC samples per scan",
+                        DRV_ADC_MAX_SAMPLES);
+    }
+
+    // Configure mux select pins as outputs
+    for (int i = 0; i < count; i++) {
+        for (int b = 0; b < entries[i].mux_n; b++) {
+            const char* e = drv_gpio_setup(entries[i].mux_pins[b], "output");
+            if (e != NULL) {
+                return e;
+            }
+        }
+    }
+
+    adc_step_t steps[DRV_ADC_MAX_SAMPLES];
+    int steps_n = 0;
+    const char* e = adc_build_steps("gpio.watch_adc", cand, cand_n, steps, &steps_n);
+    if (e != NULL) {
+        return e;
+    }
+
+    adc_stop_worker();
+    memcpy(s_watch_entries, cand, sizeof(adc_watch_entry_t) * cand_n);
+    s_watch_n = cand_n;
+    memcpy(s_steps, steps, sizeof(adc_step_t) * steps_n);
+    s_steps_n = steps_n;
+    if (period_us > 0) {
+        s_period_us = period_us;
+    }
+    return adc_start_worker();
+}
+
+const char* drv_gpio_unwatch_adc (int pin) {
+    if (pin < 0) {
+        adc_stop_worker();
+        s_watch_n = 0;
+        s_steps_n = 0;
+        s_period_us = 10000;
+        return NULL;
+    }
+    if (!valid_pin(pin)) {
+        return drv_errf("gpio.unwatch_adc : invalid GPIO pin %d", pin);
+    }
+    int pos = -1;
+    for (int i = 0; i < s_watch_n; i++) {
+        if (s_watch_entries[i].pin == pin) {
+            pos = i;
+            break;
+        }
+    }
+    if (pos < 0) {
+        return NULL;
+    }
+    adc_stop_worker();
+    for (int i = pos; i + 1 < s_watch_n; i++) {
+        s_watch_entries[i] = s_watch_entries[i + 1];
+    }
+    s_watch_n--;
+    if (s_watch_n == 0) {
+        s_steps_n = 0;
+        s_period_us = 10000;
+        return NULL;
+    }
+    const char* e = adc_build_steps("gpio.unwatch_adc", s_watch_entries,
+                                    s_watch_n, s_steps, &s_steps_n);
+    if (e != NULL) {
+        s_steps_n = 0;
+        return e;
+    }
+    return adc_start_worker();
 }
 
 ///////////////////////////////////////////////////////////////////////////////

@@ -2,14 +2,27 @@
 ;;
 ;; Events:
 ;;      :gpio.change [pin, value, edge, time]   a watched pin changed
+;;      :gpio.adc [values, time]                a periodic ADC scan completed
 ;;      :gpio.pwm_fade_end [channel, time]      a fade of gpio.fade_pwm ended
 ;;
-;; Both are subtags of `:gpio`, which awakes on either.
+;; All three are subtags of `:gpio`, which awakes on any of them.
 
 include "esp32.atm"
 
 ```:prelude
-static drv_evt_t esp_gpio_evt;
+static drv_evt_t     esp_gpio_evt;
+static drv_adc_evt_t esp_adc_evt;
+
+static AVal esp_gpio_get (ATab* t, const char* k) {
+    AVal ks = a_strz(k);
+    AVal v  = a_tab_get(t, ks);
+    a_dec(ks);
+    return v;
+}
+
+static void esp_gpio_adc_quit (void) {
+    (void) drv_gpio_unwatch_adc(-1);
+}
 
 static AStatus esp_gpio_setup (AVal pin, AVal mode) {
     int64_t p = 0; const char* m = NULL;
@@ -52,25 +65,245 @@ static AStatus esp_gpio_unwatch (AVal pin) {
 
 // atten: nil (12db), a string ("0db", "2.5db", ...), or a number (0, 2,
 // 6, 11, 12), as in the Lua version
+static AStatus esp_gpio_atten (const char* fn, const char* what, AVal atten,
+                               const char** out) {
+    *out = NULL;
+    if (atten.type == A_NIL) {
+        return A_OK;
+    }
+    if (a_isnum(atten)) {
+        switch ((int) a_dbl(atten)) {
+            case 0:  *out = "0db";   break;
+            case 2:  *out = "2.5db"; break;
+            case 6:  *out = "6db";   break;
+            case 11: *out = "11db";  break;
+            case 12: *out = "12db";  break;
+            default: *out = "?";     break;
+        }
+        return A_OK;
+    }
+    if (what != NULL) {
+        return esp_str_for(fn, what, atten, out);
+    }
+    return esp_str(fn, 2, atten, out);
+}
+
 static AStatus esp_gpio_read_adc (AVal pin, AVal atten, AVal* ret) {
     int64_t p = 0; const char* a = NULL;
     AStatus st = esp_int("gpio.read_adc", 1, pin, &p);
-    if (st==A_OK && a_isnum(atten)) {
-        switch ((int) a_dbl(atten)) {
-            case 0:  a = "0db";   break;
-            case 2:  a = "2.5db"; break;
-            case 6:  a = "6db";   break;
-            case 11: a = "11db";  break;
-            case 12: a = "12db";  break;
-            default: a = "?";     break;
-        }
-    } else if (st==A_OK && atten.type!=A_NIL) {
-        st = esp_str("gpio.read_adc", 2, atten, &a);
-    }
+    if (st == A_OK) st = esp_gpio_atten("gpio.read_adc", NULL, atten, &a);
     int raw = 0;
     if (st == A_OK) st = esp_chk(drv_gpio_read_adc((int)p, a, &raw));
     a_set(ret, a_int(raw));
     return st;
+}
+
+static AStatus esp_gpio_adc_parse_mux (ATab* t, const char* prefix,
+                                       drv_adc_entry_t* out) {
+    AVal mv = esp_gpio_get(t, "mux");
+    if (mv.type == A_NIL) {
+        out->mux_n = 0;
+        out->ch_n  = 0;
+        return A_OK;
+    }
+    if (mv.type != A_TAB) {
+        return a_error("gpio.watch_adc : expected a table for %s.mux", prefix);
+    }
+    ATab* mt = A_TAB_OF(mv);
+    int n = (int) mt->an;
+    if (n <= 0 || n > DRV_ADC_MAX_MUX_PINS) {
+        return a_error("gpio.watch_adc : %s.mux expects 1 to %d select pins",
+                       prefix, DRV_ADC_MAX_MUX_PINS);
+    }
+    for (int i = 0; i < n; i++) {
+        int64_t mp = 0;
+        AStatus st = esp_int_for("gpio.watch_adc", "mux pin",
+                                 a_tab_get(mt, a_int(i)), &mp);
+        if (st != A_OK) {
+            return st;
+        }
+        out->mux_pins[i] = (int) mp;
+    }
+    out->mux_n = n;
+
+    AVal cv = esp_gpio_get(t, "channels");
+    if (cv.type == A_NIL) {
+        int max_ch = 1 << n;
+        if (max_ch > DRV_ADC_MAX_SAMPLES) {
+            max_ch = DRV_ADC_MAX_SAMPLES;
+        }
+        for (int i = 0; i < max_ch; i++) {
+            out->channels[i] = (uint8_t) i;
+        }
+        out->ch_n = max_ch;
+        return A_OK;
+    }
+    if (cv.type != A_TAB) {
+        return a_error("gpio.watch_adc : expected a table for %s.channels", prefix);
+    }
+    ATab* ct = A_TAB_OF(cv);
+    int cn = (int) ct->an;
+    if (cn <= 0 || cn > DRV_ADC_MAX_SAMPLES) {
+        return a_error("gpio.watch_adc : %s.channels expects 1 to %d entries",
+                       prefix, DRV_ADC_MAX_SAMPLES);
+    }
+    for (int i = 0; i < cn; i++) {
+        int64_t ch = 0;
+        AStatus st = esp_int_for("gpio.watch_adc", "mux channel",
+                                 a_tab_get(ct, a_int(i)), &ch);
+        if (st != A_OK) {
+            return st;
+        }
+        if (ch < 0 || ch > 255) {
+            return a_error("gpio.watch_adc : mux channel %lld out of range",
+                           (long long) ch);
+        }
+        out->channels[i] = (uint8_t) ch;
+    }
+    out->ch_n = cn;
+    return A_OK;
+}
+
+static AStatus esp_gpio_adc_entry_from_tab (ATab* t, const char* def_atten,
+                                            drv_adc_entry_t* out) {
+    memset(out, 0, sizeof(*out));
+    int64_t p = 0;
+    AStatus st = esp_int_for("gpio.watch_adc", "entry.pin",
+                             esp_gpio_get(t, "pin"), &p);
+    if (st != A_OK) {
+        return st;
+    }
+    out->pin = (int) p;
+    AVal av = esp_gpio_get(t, "atten");
+    if (av.type != A_NIL) {
+        st = esp_gpio_atten("gpio.watch_adc", "entry.atten", av, &out->atten);
+        if (st != A_OK) {
+            return st;
+        }
+    } else {
+        out->atten = def_atten;
+    }
+    return esp_gpio_adc_parse_mux(t, "entry", out);
+}
+
+static AStatus esp_gpio_watch_adc (AVal spec, AVal opts) {
+    int64_t period_us = 0;
+    const char* def_atten = NULL;
+    ATab* ot = NULL;
+
+    if (opts.type != A_NIL) {
+        if (opts.type != A_TAB) {
+            return a_error("gpio.watch_adc : expected a table as argument 2");
+        }
+        ot = A_TAB_OF(opts);
+        AVal pv = esp_gpio_get(ot, "period");
+        if (pv.type != A_NIL) {
+            if (!a_isnum(pv)) {
+                return a_error("gpio.watch_adc : expected a number for options.period");
+            }
+            double pd = a_dbl(pv);
+            if (pd <= 0) {
+                return a_error("gpio.watch_adc : options.period must be positive");
+            }
+            period_us = (int64_t) (pd * A_CLOCK_US);
+            if (period_us <= 0) {
+                period_us = 1;
+            }
+        }
+        AVal av = esp_gpio_get(ot, "atten");
+        AStatus st = esp_gpio_atten("gpio.watch_adc", "options.atten", av, &def_atten);
+        if (st != A_OK) {
+            return st;
+        }
+    }
+
+    drv_adc_entry_t entries[DRV_ADC_MAX_SAMPLES];
+    int n = 0;
+
+    if (a_isnum(spec)) {
+        memset(&entries[0], 0, sizeof(entries[0]));
+        entries[0].pin   = (int) a_dbl(spec);
+        entries[0].atten = def_atten;
+        if (ot != NULL) {
+            AStatus st = esp_gpio_adc_parse_mux(ot, "options", &entries[0]);
+            if (st != A_OK) {
+                return st;
+            }
+        }
+        n = 1;
+    } else if (spec.type == A_TAB) {
+        ATab* st_tab = A_TAB_OF(spec);
+        if (esp_gpio_get(st_tab, "pin").type != A_NIL) {
+            AStatus st = esp_gpio_adc_entry_from_tab(st_tab, def_atten, &entries[0]);
+            if (st != A_OK) {
+                return st;
+            }
+            n = 1;
+        } else {
+            int len = (int) st_tab->an;
+            if (len <= 0) {
+                return a_error("gpio.watch_adc : expected at least one ADC pin");
+            }
+            if (len > DRV_ADC_MAX_SAMPLES) {
+                return a_error("gpio.watch_adc : at most %d ADC entries",
+                               DRV_ADC_MAX_SAMPLES);
+            }
+            for (int i = 0; i < len; i++) {
+                AVal item = a_tab_get(st_tab, a_int(i));
+                if (a_isnum(item)) {
+                    memset(&entries[n], 0, sizeof(entries[n]));
+                    entries[n].pin   = (int) a_dbl(item);
+                    entries[n].atten = def_atten;
+                    n++;
+                } else if (item.type == A_TAB) {
+                    AStatus st = esp_gpio_adc_entry_from_tab(
+                        A_TAB_OF(item), def_atten, &entries[n]);
+                    if (st != A_OK) {
+                        return st;
+                    }
+                    n++;
+                } else {
+                    return a_error("gpio.watch_adc : expected a pin number or entry table");
+                }
+            }
+        }
+    } else {
+        return a_error("gpio.watch_adc : expected a pin number or table as argument 1");
+    }
+
+    return esp_chk(drv_gpio_watch_adc(entries, n, period_us));
+}
+
+static AStatus esp_gpio_unwatch_adc (AVal pin) {
+    if (pin.type == A_NIL) {
+        return esp_chk(drv_gpio_unwatch_adc(-1));
+    }
+    int64_t p = 0;
+    AStatus st = esp_int("gpio.unwatch_adc", 1, pin, &p);
+    if (st == A_OK) st = esp_chk(drv_gpio_unwatch_adc((int)p));
+    return st;
+}
+
+static void esp_gpio_adc_values (AVal* ret) {
+    AVal vals = a_tab();
+    ATab* vt = A_TAB_OF(vals);
+    for (int i = 0; i < esp_adc_evt.count; i++) {
+        AVal pkey = a_int(esp_adc_evt.pins[i]);
+        if (esp_adc_evt.mux_ch[i] < 0) {
+            a_tab_set(vt, pkey, a_int(esp_adc_evt.values[i]));
+        } else {
+            AVal sub = a_tab_get(vt, pkey);
+            if (sub.type != A_TAB) {
+                sub = a_tab();
+                a_tab_set(vt, pkey, sub);
+                a_dec(sub);
+                sub = a_tab_get(vt, pkey);
+            }
+            a_tab_set(A_TAB_OF(sub), a_int(esp_adc_evt.mux_ch[i]),
+                      a_int(esp_adc_evt.values[i]));
+        }
+    }
+    a_set(ret, vals);
 }
 
 static AStatus esp_pwm_setup (AVal ch, AVal freq, AVal res) {
@@ -122,6 +355,8 @@ static AStatus esp_pwm_fade (AVal ch, AVal duty, AVal ms) {
 }
 ```
 
+`esp_quit_add(esp_gpio_adc_quit);`
+
 val gpio = []
 
 ;; mode: "input", "input_pullup", "input_pulldown", "output", "open_drain"
@@ -159,6 +394,18 @@ func gpio.read_adc (io, atten) {
     v
 }
 
+;; Periodic background ADC scan (direct pins and/or external analog muxes).
+;; Emits :gpio.adc [values, time], where values[pin] is the reading (or a table
+;; mapping mux channel -> reading for muxed pins).
+func gpio.watch_adc (spec, options) {
+    `st = esp_gpio_watch_adc($spec, $options);`
+}
+
+;; Stops watching `io`, or stops all watched ADC pins when `io` is nil.
+func gpio.unwatch_adc (io) {
+    `st = esp_gpio_unwatch_adc($io);`
+}
+
 func gpio.setup_pwm (channel, freq, resolution) {
     `st = esp_pwm_setup($channel, $freq, $resolution);`
 }
@@ -182,6 +429,16 @@ func gpio.write_pwm (channel, duty) {
 ;; emits :gpio.pwm_fade_end [channel] when the fade ends
 func gpio.fade_pwm (channel, duty, duration_ms) {
     `st = esp_pwm_fade($channel, $duty, $duration_ms);`
+}
+
+set esp32.drain@(`:number DRV_SRC_ADC`) = func () {
+    `drv_gpio_adc_next(&esp_adc_evt);`
+    var values = nil
+    `esp_gpio_adc_values(&$values);`
+    emit(:gpio.adc [
+        values = values,
+        time   = `:number esp_adc_evt.time_us / A_CLOCK_US`,
+    ])
 }
 
 set esp32.drain@(`:number DRV_SRC_GPIO`) = func () {

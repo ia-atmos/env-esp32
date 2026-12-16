@@ -32,7 +32,8 @@ Conventions of every module:
 * Every event is a subtag of its module, as `:gpio.change` of `:gpio`.
 * When the program ends, also with an error, the environment stops each
   included module that holds a resource: `espnow.stop`, `wifi.stop`,
-  `ble.stop`, `preferences.close`, `pcnt.stop`, `uart.stop` and `ir.stop`.
+  `ble.stop`, `preferences.close`, `gpio.unwatch_adc`, `pcnt.stop`,
+  `uart.stop` and `ir.stop`.
 
 ---
 
@@ -41,7 +42,7 @@ Conventions of every module:
 * **[2. gpio](#2-gpio)**
   * [`gpio.setup`](#gpiosetup), [`gpio.read`](#gpioread), [`gpio.write`](#gpiowrite)
   * [`gpio.watch`](#gpiowatch), [`gpio.unwatch`](#gpiounwatch)
-  * [`gpio.read_adc`](#gpioread_adc)
+  * [`gpio.read_adc`](#gpioread_adc), [`gpio.watch_adc`](#gpiowatch_adc), [`gpio.unwatch_adc`](#gpiounwatch_adc)
   * [`gpio.setup_pwm`](#gpiosetup_pwm), [`gpio.attach_pwm`](#gpioattach_pwm), [`gpio.detach_pwm`](#gpiodetach_pwm), [`gpio.stop_pwm`](#gpiostop_pwm), [`gpio.write_pwm`](#gpiowrite_pwm), [`gpio.fade_pwm`](#gpiofade_pwm)
 * **[3. ir](#3-ir)**: [`ir.start`](#irstart), [`ir.stop`](#irstop), [`ir.stats`](#irstats)
 * **[4. espnow](#4-espnow)**
@@ -71,7 +72,7 @@ Conventions of every module:
 * **[10. pcnt](#10-pcnt)**: [`pcnt.setup`](#pcntsetup), [`pcnt.read`](#pcntread), [`pcnt.clear`](#pcntclear), [`pcnt.watch`](#pcntwatch), [`pcnt.unwatch`](#pcntunwatch), [`pcnt.stop`](#pcntstop)
 * **[11. uart](#11-uart)**: [`uart.start`](#uartstart), [`uart.stop`](#uartstop), [`uart.write`](#uartwrite), [`uart.stats`](#uartstats)
 * **[12. Events](#12-events)**
-  * [`:gpio.change`](#gpiochange), [`:gpio.pwm_fade_end`](#gpiopwm_fade_end)
+  * [`:gpio.change`](#gpiochange), [`:gpio.adc`](#gpioadc), [`:gpio.pwm_fade_end`](#gpiopwm_fade_end)
   * [`:pcnt.reach`](#pcntreach)
   * [`:uart.*`](#uart)
   * [`:ir`](#ir)
@@ -155,14 +156,69 @@ Reads the raw analog value of a pin.
     * `"12db"`/`"11db"` or `12`/`11`: 0 V to 3.3 V (the default).
 * **Returns:** `integer`, `0` to `4095`.
 * > [!WARNING]
-  > ADC2 shares circuitry with the Wi-Fi radio: while `wifi` or `espnow`
-  > is active, a read of an ADC2 pin (GPIO 0, 2, 4, 12–15, 25–27) fails
-  > or gives noise. Use ADC1 pins (GPIO 32–39).
+  > ADC2 shares circuitry with the 2.4 GHz radio: while `wifi`, `espnow` or
+  > `ble` is active, a read of an ADC2 pin (GPIO 0, 2, 4, 12–15, 25–27) fails
+  > or gives noise. Stick to ADC1 pins (GPIO 32–39).
 
 ```atmos
 val raw = gpio.read_adc(34)
 print("volts:", (raw / 4095) * 3.3)
 ```
+
+### `gpio.watch_adc`
+Adds or updates one or more ADC pins (direct pins and/or pins behind an
+external analog multiplexer such as a 74HC4051 or CD74HC4067) in the
+background periodic ADC scanner. After each completed scan, emits
+**[`:gpio.adc`](#gpioadc)** with readings mapped by pin (and by mux channel
+for muxed pins).
+
+On dual-core ESP32 boards, scanning runs in a dedicated Core 1 task using
+staggered one-shot `esp_timer` wakes (zero busy-waiting, and mux select pins
+switch immediately after each read so the next channel settles while sleeping).
+* **Syntax:** `gpio.watch_adc(spec [, options])`
+* **Arguments:**
+  * `spec`:
+    * a single ADC pin `integer` (e.g. `34`; may also take `mux` and
+      `channels` in `options`),
+    * a single mux entry table `[pin=..., mux=[S0, S1, ...], channels=[...], atten=...]`, or
+    * an array mixing pin integers and mux entry tables (up to `16` total
+      samples per scan).
+    * `mux`: array of `1`–`4` output GPIO pins (LSB first: `[S0, S1, S2]` for
+      an 8-channel mux); automatically configured as `"output"`.
+    * `channels`: optional array of mux channel numbers to scan (defaults to
+      `0 .. 2^#mux - 1`).
+  * `options`: optional table with:
+    * `period`: scan period in clock units (e.g. `1ms`, `500us`, `20ms`;
+      minimum `100us`, default `10ms` when starting fresh, or keeps the
+      current period when adding more pins).
+    * `atten`: default attenuation (`"0db"`, `"2.5db"`, `"6db"`, `"11db"`,
+      `"12db"` or `0, 2, 6, 11, 12`; default `"12db"`).
+* > [!WARNING]
+  > Always use **ADC1 pins (GPIO 32–39)** for `gpio.watch_adc` when `wifi`,
+  > `espnow` or `ble` is active: ADC2 pins (GPIO 0, 2, 4, 12–15, 25–27)
+  > conflict with the radio and will fail or return noisy samples under
+  > continuous background scanning.
+
+```atmos
+;; 8-channel 74HC4051 mux on GPIO 36 + 2 direct side sensors at 1 kHz:
+gpio.watch_adc([
+    [pin=36, mux=[17, 16, 4], channels=[0, 1, 2, 3, 4, 5, 6, 7]],
+    34,
+    35,
+], [period=1ms])
+
+val e = await :gpio.adc
+val line0 = e.values[36][0]   ;; mux channel 0 on GPIO 36
+val left  = e.values[34]      ;; direct GPIO 34
+val right = e.values[35]      ;; direct GPIO 35
+```
+
+### `gpio.unwatch_adc`
+Stops watching `pin` in the background ADC scanner (remaining watched pins
+keep their keys in `e.values`, and the scanner stops when no pins remain).
+Calling `gpio.unwatch_adc()` with no argument stops all watched ADC pins.
+Also called automatically when the program ends.
+* **Syntax:** `gpio.unwatch_adc([pin])`
 
 ### `gpio.setup_pwm`
 Configures a PWM channel and its timer.
@@ -895,11 +951,17 @@ watching :uart.stop [port=0] {
 A watched pin changed ([`gpio.watch`](#gpiowatch)).
 * `:gpio.change [pin, value, edge, time]`: `value` is `0` or `1`; `edge` is `"rising"` or `"falling"`.
 
+### `:gpio.adc`
+A periodic background ADC scan completed ([`gpio.watch_adc`](#gpiowatch_adc)).
+* `:gpio.adc [values, time]`: `values` is a table keyed by GPIO pin number —
+  `values[pin]` is the integer reading (`0`–`4095`) for a direct pin, or a
+  table mapping mux channel number (`0`–`15`) to reading for a muxed pin.
+
 ### `:gpio.pwm_fade_end`
 A fade ended ([`gpio.fade_pwm`](#gpiofade_pwm)).
 * `:gpio.pwm_fade_end [channel, time]`
 
-Both are subtags of `:gpio`: `await :gpio` awakes on either.
+All three are subtags of `:gpio`: `await :gpio` awakes on any of them.
 
 ### `:pcnt.reach`
 A watched PCNT unit reached its target count ([`pcnt.watch`](#pcntwatch)).

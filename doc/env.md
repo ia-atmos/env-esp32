@@ -62,7 +62,7 @@ links the Wi-Fi stack, and its image is about 980 KB.
 | Module | Functions | Events |
 |---|---|---|
 | `clock` | `clock.now` (the time since boot, in the unit of the build: µs, or ms with `ATMOS_CLOCK=ms`) | the time |
-| `gpio` | `setup`/`mode`, `read`, `write`, `watch`, `unwatch`, `read_adc`, `setup_pwm`, `attach_pwm`, `detach_pwm`, `stop_pwm`, `write_pwm`, `fade_pwm` | `:gpio.change [pin,value,edge,time]`, `:gpio.pwm_fade_end [channel,time]` |
+| `gpio` | `setup`/`mode`, `read`, `write`, `watch`, `unwatch`, `read_adc`, `watch_adc`, `unwatch_adc`, `setup_pwm`, `attach_pwm`, `detach_pwm`, `stop_pwm`, `write_pwm`, `fade_pwm` | `:gpio.change [pin,value,edge,time]`, `:gpio.adc [values,time]`, `:gpio.pwm_fade_end [channel,time]` |
 | `pcnt` | `setup(unit, pin_a [,options])`, `read`, `clear`, `watch`, `unwatch`, `stop` | `:pcnt.reach [unit,count,time]` |
 | `uart` | `start(port [,options])`, `stop`, `write`, `stats` | `:uart.recv [port,data,time]`, `:uart.send [port,bytes,time]`, `:uart.stop [port,reason,time]` |
 | `ir` | `start(pin [,options])`, `stop`, `stats` | `:ir [protocol,address,command,raw,bits,repeat,time]` |
@@ -254,6 +254,8 @@ line per input:
 ```
 # <ms since boot> <input>
 100   pin 4 1                               # a pin goes to a level
+0     adc 34 512                            # raw ADC value on direct pin 34
+0     adc 36 3 3900                         # raw ADC value on mux pin 36 ch 3
 2500  ir nec 0x00 0x45 [repeat]             # an IR frame
 300   espnow 24:0a:c4:05:06:07 PING         # an ESP-NOW message
 0     wifi ap_add LabNet aa:bb:cc:dd:ee:01 -45 6 wpa2   # visible AP for scan

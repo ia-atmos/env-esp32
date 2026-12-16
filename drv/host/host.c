@@ -173,6 +173,110 @@ static struct {
 static bool PINS_INIT = false;
 static void script_read (void);
 
+// Simulated ADC values and periodic background ADC scanner
+static int  ADC_PIN_VAL[PIN_COUNT];
+static bool ADC_PIN_SET[PIN_COUNT];
+static int  ADC_MUX_VAL[PIN_COUNT][DRV_ADC_MAX_SAMPLES];
+static bool ADC_MUX_SET[PIN_COUNT][DRV_ADC_MAX_SAMPLES];
+
+static drv_adc_entry_t ADC_WATCH[DRV_ADC_MAX_SAMPLES];
+static int             ADC_WATCH_N = 0;
+static int64_t         ADC_PERIOD_US = 10000;
+static int             ADC_GEN = 0;
+static drv_adc_evt_t   ADC_LATEST;
+static bool            ADC_READY = false;
+static bool            ADC_SRC_ADDED = false;
+
+static bool peek_adc (int64_t* t) {
+    if (!ADC_READY) {
+        return false;
+    }
+    *t = ADC_LATEST.time_us;
+    return true;
+}
+
+bool drv_gpio_adc_next (drv_adc_evt_t* evt) {
+    if (!ADC_READY) {
+        return false;
+    }
+    *evt = ADC_LATEST;
+    ADC_READY = false;
+    return true;
+}
+
+static bool valid_adc_pin (int pin) {
+    static const int adc[] = { 0,2,4,12,13,14,15,25,26,27,32,33,34,35,36,39 };
+    for (size_t i = 0; i < sizeof(adc) / sizeof(adc[0]); i++) {
+        if (adc[i] == pin) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void adc_cancel_pending (void) {
+    int out = 0;
+    for (int i = 0; i < NPEND; i++) {
+        if (PEND[i].kind != P_ADC_SCAN) {
+            PEND[out++] = PEND[i];
+        }
+    }
+    NPEND = out;
+}
+
+static void adc_schedule_next (void) {
+    if (ADC_WATCH_N <= 0) {
+        return;
+    }
+    pending_t p = {
+        .at   = NOW + ADC_PERIOD_US,
+        .kind = P_ADC_SCAN,
+        .a    = ADC_GEN,
+    };
+    pending_add(p);
+}
+
+static void adc_scan_fire (int gen) {
+    if (gen != ADC_GEN || ADC_WATCH_N <= 0) {
+        return;
+    }
+    drv_adc_evt_t evt = { .time_us = NOW, .count = 0 };
+    for (int i = 0; i < ADC_WATCH_N; i++) {
+        const drv_adc_entry_t* e = &ADC_WATCH[i];
+        if (e->mux_n == 0) {
+            int v = ADC_PIN_SET[e->pin] ? ADC_PIN_VAL[e->pin]
+                                        : (PINS[e->pin].level ? 4095 : 0);
+            evt.pins[evt.count]   = (int8_t) e->pin;
+            evt.mux_ch[evt.count] = -1;
+            evt.values[evt.count] = (uint16_t) v;
+            evt.count++;
+        } else {
+            for (int j = 0; j < e->ch_n; j++) {
+                int ch = e->channels[j];
+                // Mirror mux select pin output levels in simulator state
+                for (int b = 0; b < e->mux_n; b++) {
+                    PINS[e->mux_pins[b]].level = (ch >> b) & 1;
+                }
+                int v;
+                if (ADC_MUX_SET[e->pin][ch]) {
+                    v = ADC_MUX_VAL[e->pin][ch];
+                } else if (ADC_PIN_SET[e->pin]) {
+                    v = ADC_PIN_VAL[e->pin];
+                } else {
+                    v = PINS[e->pin].level ? 4095 : 0;
+                }
+                evt.pins[evt.count]   = (int8_t) e->pin;
+                evt.mux_ch[evt.count] = (int8_t) ch;
+                evt.values[evt.count] = (uint16_t) v;
+                evt.count++;
+            }
+        }
+    }
+    ADC_LATEST = evt;
+    ADC_READY  = true;
+    adc_schedule_next();
+}
+
 static void pins_init (void) {
     if (PINS_INIT) {
         return;
@@ -216,14 +320,14 @@ static const char* bad_channel (const char* fn, int ch) {
 // PENDING: what happens at a future time
 ///////////////////////////////////////////////////////////////////////////////
 
-typedef enum { P_FADE, P_PIN, P_IR, P_ESPNOW, P_WIFI, P_WIFI_SCAN, P_WIFI_SCAN_FAIL,
-               P_BLE, P_PCNT, P_UART, P_QUIT } pending_kind_t;
+typedef enum { P_FADE, P_PIN, P_ADC_VAL, P_ADC_SCAN, P_IR, P_ESPNOW, P_WIFI,
+               P_WIFI_SCAN, P_WIFI_SCAN_FAIL, P_BLE, P_PCNT, P_UART, P_QUIT } pending_kind_t;
 
 typedef struct {
     int64_t at;
     long seq;           // keeps the order of what happens at the same time
     pending_kind_t kind;
-    int a, b;           // fade: channel; pin: pin, level; ble: -, scan generation
+    int a, b, c;        // fade: channel; pin: pin, level; adc_val: pin, ch(-1), val; ble: -, scan gen
     drv_evt_t ir;
     drv_espnow_evt_t now;
     drv_wifi_evt_t wifi;
@@ -476,6 +580,18 @@ static void pending_fire (pending_t p) {
             PINS[p.a].held = true;
             pin_change(p.a, p.b);
             break;
+        case P_ADC_VAL:
+            if (p.b < 0) {
+                ADC_PIN_VAL[p.a] = p.c;
+                ADC_PIN_SET[p.a] = true;
+            } else {
+                ADC_MUX_VAL[p.a][p.b] = p.c;
+                ADC_MUX_SET[p.a][p.b] = true;
+            }
+            break;
+        case P_ADC_SCAN:
+            adc_scan_fire(p.a);
+            break;
         case P_IR:
             // as the board (drv/esp32/ir.c): a repeat code repeats the
             // last frame of the same protocol, and with none it is invalid
@@ -649,6 +765,29 @@ static void script_read (void) {
                 script_fail(path, n, line);
             }
             p.b = !!p.b;
+        } else if (!strcmp(what, "adc")) {
+            int pin = 0, a = 0, b = 0;
+            int cnt = sscanf(rest, "%d %d %d", &pin, &a, &b);
+            if (!valid_pin(pin)) {
+                script_fail(path, n, line);
+            }
+            p.kind = P_ADC_VAL;
+            p.a    = pin;
+            if (cnt == 3) {
+                if (a < 0 || a >= DRV_ADC_MAX_SAMPLES || b < 0 || b > 4095) {
+                    script_fail(path, n, line);
+                }
+                p.b = a;
+                p.c = b;
+            } else if (cnt == 2) {
+                if (a < 0 || a > 4095) {
+                    script_fail(path, n, line);
+                }
+                p.b = -1;
+                p.c = a;
+            } else {
+                script_fail(path, n, line);
+            }
         } else if (!strcmp(what, "ir")) {
             static const char* protos[] = { "nec", "samsung", "sony", "lg" };
             char proto[16], rep[16] = "";
@@ -1028,7 +1167,7 @@ int64_t drv_clock_wait (int64_t max_us) {
     if (QUIT) {
         return -1;
     }
-    if (Q_GPIO.n>0 || Q_IR.n>0 || Q_NOW_N>0 || Q_WIFI_N>0 || Q_BLE_N>0 || Q_PCNT_N>0 || Q_UART_N>0) {
+    if (Q_GPIO.n>0 || ADC_READY || Q_IR.n>0 || Q_NOW_N>0 || Q_WIFI_N>0 || Q_BLE_N>0 || Q_PCNT_N>0 || Q_UART_N>0) {
         return 0;           // the secondaries have events to emit
     }
     int k = pending_next();
@@ -1151,13 +1290,7 @@ const char* drv_gpio_unwatch (int pin) {
 }
 
 const char* drv_gpio_read_adc (int pin, const char* atten, int* raw) {
-    // the pins of ADC1 and ADC2 on the ESP32
-    static const int adc[] = { 0,2,4,12,13,14,15,25,26,27,32,33,34,35,36,39 };
-    bool ok = false;
-    for (size_t i=0; i<sizeof(adc)/sizeof(adc[0]); i++) {
-        ok = ok || (adc[i] == pin);
-    }
-    if (!ok) {
+    if (!valid_adc_pin(pin)) {
         return drv_errf("gpio.read_adc : GPIO pin %d is not supported by ADC", pin);
     }
     if (atten!=NULL && strcmp(atten,"0db") && strcmp(atten,"2.5db") &&
@@ -1166,7 +1299,155 @@ const char* drv_gpio_read_adc (int pin, const char* atten, int* raw) {
                         "(expected 0db, 2.5db, 6db, 11db, 12db)");
     }
     pins_init();
-    *raw = PINS[pin].level ? 4095 : 0;
+    *raw = ADC_PIN_SET[pin] ? ADC_PIN_VAL[pin] : (PINS[pin].level ? 4095 : 0);
+    return NULL;
+}
+
+const char* drv_gpio_watch_adc (const drv_adc_entry_t* entries, int count,
+                                int64_t period_us) {
+    pins_init();
+    if (entries == NULL || count <= 0) {
+        return drv_errf("gpio.watch_adc : expected at least one ADC pin");
+    }
+    if (period_us > 0 && period_us < 100) {
+        return drv_errf("gpio.watch_adc : period must be at least 100 us");
+    }
+
+    drv_adc_entry_t cand[DRV_ADC_MAX_SAMPLES];
+    int cand_n = ADC_WATCH_N;
+    memcpy(cand, ADC_WATCH, sizeof(drv_adc_entry_t) * cand_n);
+
+    for (int i = 0; i < count; i++) {
+        const drv_adc_entry_t* in = &entries[i];
+        if (in->atten!=NULL && strcmp(in->atten,"0db") && strcmp(in->atten,"2.5db") &&
+            strcmp(in->atten,"6db") && strcmp(in->atten,"11db") && strcmp(in->atten,"12db")) {
+            return drv_errf("gpio.watch_adc : invalid attenuation "
+                            "(expected 0db, 2.5db, 6db, 11db, 12db)");
+        }
+        if (!valid_adc_pin(in->pin)) {
+            return drv_errf("gpio.watch_adc : GPIO pin %d is not supported by ADC", in->pin);
+        }
+        if (in->mux_n < 0 || in->mux_n > DRV_ADC_MAX_MUX_PINS) {
+            return drv_errf("gpio.watch_adc : mux expects 1 to %d select pins",
+                            DRV_ADC_MAX_MUX_PINS);
+        }
+        if (in->mux_n > 0) {
+            for (int b = 0; b < in->mux_n; b++) {
+                int mp = in->mux_pins[b];
+                if (!valid_output_pin(mp)) {
+                    return drv_errf("gpio.watch_adc : mux pin %d cannot be used as output", mp);
+                }
+                if (mp == in->pin) {
+                    return drv_errf("gpio.watch_adc : mux pin %d conflicts with ADC pin", mp);
+                }
+            }
+            int max_ch = 1 << in->mux_n;
+            if (in->ch_n <= 0 || in->ch_n > DRV_ADC_MAX_SAMPLES) {
+                return drv_errf("gpio.watch_adc : mux expects 1 to %d channels",
+                                DRV_ADC_MAX_SAMPLES);
+            }
+            for (int j = 0; j < in->ch_n; j++) {
+                if (in->channels[j] >= max_ch) {
+                    return drv_errf("gpio.watch_adc : mux channel %d out of range (0..%d)",
+                                    (int)in->channels[j], max_ch - 1);
+                }
+            }
+        }
+
+        int pos = -1;
+        for (int k = 0; k < cand_n; k++) {
+            if (cand[k].pin == in->pin) {
+                pos = k;
+                break;
+            }
+        }
+        drv_adc_entry_t copy = *in;
+        copy.atten = NULL;
+        if (pos >= 0) {
+            cand[pos] = copy;
+        } else {
+            if (cand_n >= DRV_ADC_MAX_SAMPLES) {
+                return drv_errf("gpio.watch_adc : at most %d ADC samples per scan",
+                                DRV_ADC_MAX_SAMPLES);
+            }
+            cand[cand_n++] = copy;
+        }
+    }
+
+    int total = 0;
+    for (int i = 0; i < cand_n; i++) {
+        total += (cand[i].mux_n > 0) ? cand[i].ch_n : 1;
+    }
+    if (total > DRV_ADC_MAX_SAMPLES) {
+        return drv_errf("gpio.watch_adc : at most %d ADC samples per scan",
+                        DRV_ADC_MAX_SAMPLES);
+    }
+
+    for (int i = 0; i < count; i++) {
+        for (int b = 0; b < entries[i].mux_n; b++) {
+            const char* e = drv_gpio_setup(entries[i].mux_pins[b], "output");
+            if (e != NULL) {
+                return e;
+            }
+        }
+    }
+
+    memcpy(ADC_WATCH, cand, sizeof(drv_adc_entry_t) * cand_n);
+    ADC_WATCH_N = cand_n;
+    if (period_us > 0) {
+        ADC_PERIOD_US = period_us;
+    }
+    if (!ADC_SRC_ADDED) {
+        drv_source_add(DRV_SRC_ADC, peek_adc);
+        ADC_SRC_ADDED = true;
+    }
+    ADC_GEN++;
+    ADC_READY = false;
+    adc_cancel_pending();
+    adc_schedule_next();
+    trace("gpio.watch_adc count=%d period=%lld", ADC_WATCH_N, (long long)ADC_PERIOD_US);
+    return NULL;
+}
+
+const char* drv_gpio_unwatch_adc (int pin) {
+    if (pin < 0) {
+        if (ADC_WATCH_N == 0) {
+            return NULL;
+        }
+        ADC_GEN++;
+        ADC_WATCH_N = 0;
+        ADC_PERIOD_US = 10000;
+        ADC_READY = false;
+        adc_cancel_pending();
+        trace("gpio.unwatch_adc all");
+        return NULL;
+    }
+    if (!valid_pin(pin)) {
+        return bad_pin("gpio.unwatch_adc", pin);
+    }
+    int pos = -1;
+    for (int i = 0; i < ADC_WATCH_N; i++) {
+        if (ADC_WATCH[i].pin == pin) {
+            pos = i;
+            break;
+        }
+    }
+    if (pos < 0) {
+        return NULL;
+    }
+    for (int i = pos; i + 1 < ADC_WATCH_N; i++) {
+        ADC_WATCH[i] = ADC_WATCH[i + 1];
+    }
+    ADC_WATCH_N--;
+    ADC_GEN++;
+    ADC_READY = false;
+    adc_cancel_pending();
+    if (ADC_WATCH_N == 0) {
+        ADC_PERIOD_US = 10000;
+    } else {
+        adc_schedule_next();
+    }
+    trace("gpio.unwatch_adc %d", pin);
     return NULL;
 }
 

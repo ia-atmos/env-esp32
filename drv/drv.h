@@ -65,6 +65,7 @@ typedef struct {
 typedef enum {
     DRV_SRC_NONE = 0,
     DRV_SRC_GPIO,
+    DRV_SRC_ADC,
     DRV_SRC_IR,
     DRV_SRC_ESPNOW,
     DRV_SRC_WIFI,
@@ -115,6 +116,35 @@ const char* drv_gpio_unwatch (int pin);
 
 // atten: "0db", "2.5db", "6db", "11db", "12db", or NULL (12db)
 const char* drv_gpio_read_adc (int pin, const char* atten, int* raw);
+
+// Periodic background ADC scanner (direct pins and/or external analog muxes).
+#define DRV_ADC_MAX_SAMPLES  16     // max total samples per scan
+#define DRV_ADC_MAX_MUX_PINS 4      // max select pins per mux (up to 16 ch)
+
+typedef struct {
+    int         pin;                                // ADC GPIO pin
+    const char* atten;                              // NULL (12db) or "0db".."12db"
+    int         mux_n;                              // 0 = direct pin; 1..4 = mux select pins
+    int         mux_pins[DRV_ADC_MAX_MUX_PINS];     // LSB first: S0, S1, ...
+    int         ch_n;                               // mux channel count (1..DRV_ADC_MAX_SAMPLES)
+    uint8_t     channels[DRV_ADC_MAX_SAMPLES];      // mux channel numbers to scan
+} drv_adc_entry_t;
+
+typedef struct {
+    int64_t  time_us;
+    int      count;                                 // number of samples in this scan
+    int8_t   pins[DRV_ADC_MAX_SAMPLES];             // ADC GPIO pin for sample i
+    int8_t   mux_ch[DRV_ADC_MAX_SAMPLES];           // -1 if direct pin, else mux channel
+    uint16_t values[DRV_ADC_MAX_SAMPLES];           // raw 12-bit reading (0..4095)
+} drv_adc_evt_t;
+
+// Adds or updates one or more ADC watch entries. period_us <= 0 keeps the
+// current period (or defaults to 10000 us if the scanner is not running).
+const char* drv_gpio_watch_adc   (const drv_adc_entry_t* entries, int count, int64_t period_us);
+// Stops watching `pin`, or stops all watched ADC pins when pin < 0.
+const char* drv_gpio_unwatch_adc (int pin);
+// Next completed ADC scan (overwrite-oldest buffer, separate from pin/fade queue).
+bool        drv_gpio_adc_next    (drv_adc_evt_t* evt);
 
 // PWM (LEDC): a channel is set up, then pins attach to it.
 const char* drv_pwm_setup  (int channel, int freq, int resolution);
