@@ -1,0 +1,21 @@
+;; Manual board test: simple event-driven ADC watch on GPIO 35 (ADC1).
+;;
+;; Samples GPIO 35 every 200 ms via gpio.watch_adc and prints the raw 12-bit
+;; reading and approximate voltage.
+;;
+;; Build & flash:
+;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/adc_pin35.atm build flash monitor
+
+include "../../env/gpio.atm"
+
+print("=== gpio.watch_adc simple test (GPIO 35 @ 200 ms) ===")
+
+gpio.watch_adc(35, [period=200ms])
+
+loop {
+    val e = await :gpio.adc
+    val raw = e.values@35
+    val volts = (raw / 4095) * 3.3
+    print(string.format("t=%.1f ms | GPIO 35: raw=%4d (%.2f V)",
+                        e.time / 1000, raw, volts))
+}
