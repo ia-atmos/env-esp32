@@ -15,9 +15,8 @@
 ;; ESP-NOW. `sleep.deep` and `sleep.light` stop ESP-NOW (`:espnow.stop
 ;; [reason="sleep"]`); after a light sleep, `espnow.init` starts it again.
 
-include "esp32.atm"
 
-```:prelude
+```:prelude.c
 static drv_espnow_evt_t esp_now_evt;
 
 static AStatus esp_now_mac (const char* fn, AVal mac, const char** out) {
@@ -121,3 +120,5 @@ set esp32.drain@(`:number DRV_SRC_ESPNOW`) = func () {
         ])
     }
 }
+
+espnow

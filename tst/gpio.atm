@@ -1,6 +1,6 @@
 ;; gpio: pins, watches, PWM and fades, on the host
 
-include "../env/gpio.atm"
+val gpio = import "../env/gpio.atm"
 
 gpio.setup(2, "output")
 gpio.write(2, true)

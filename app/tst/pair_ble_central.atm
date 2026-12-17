@@ -10,7 +10,7 @@
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_ble_central.atm build
 ;;   idf.py -p /dev/ttyUSB1 flash monitor
 
-include "../../env/ble.atm"
+val ble = import "../../env/ble.atm"
 
 val LED   = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 val BTN   = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
@@ -46,7 +46,7 @@ loop {
         ble.subscribe(c.conn, BTN)
         ble.subscribe(c.conn, COUNT)
 
-        val d = watching :ble.disconnected [conn=c.conn] {
+        val _, d = watching :ble.disconnected [conn=c.conn] {
             par {
                 loop {
                     val n = await :ble.client.notify [conn=c.conn]

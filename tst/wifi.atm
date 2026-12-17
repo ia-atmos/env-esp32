@@ -1,7 +1,7 @@
 ;; wifi: scan, STA connect/disconnect/IP, SoftAP, espnow coexistence, errors
 
-include "../env/wifi.atm"
-include "../env/espnow.atm"
+val wifi = import "../env/wifi.atm"
+val espnow = import "../env/espnow.atm"
 
 print(:init, wifi.status(), wifi.get_mac())
 

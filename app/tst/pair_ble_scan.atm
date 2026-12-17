@@ -9,7 +9,7 @@
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_ble_scan.atm build
 ;;   idf.py -p /dev/ttyUSB1 flash monitor
 
-include "../../env/ble.atm"
+val ble = import "../../env/ble.atm"
 
 ble.start()
 print("BLE scanner | MAC:", ble.get_mac())

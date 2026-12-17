@@ -1,6 +1,6 @@
 ;; ir: decoded frames as events, repeats, stats, on the host
 
-include "../env/ir.atm"
+val ir = import "../env/ir.atm"
 
 ir.start(15)
 val e = await :ir [repeat=false]

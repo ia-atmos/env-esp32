@@ -1,9 +1,10 @@
 ;; The commands of the IR remote (start, prepare, stop): learned while the
 ;; BOOT button is pressed at reset, and kept in the preferences.
 
-include "../../env/ir.atm"
-include "../../env/preferences.atm"
-include "board.atm"
+val ir = import "../../env/ir.atm"
+val preferences = import "../../env/preferences.atm"
+val gpio  = import "../../env/gpio.atm"
+val board = import "board.atm"
 
 val setup = [ start=0, prepare=0, stop=0 ]
 
@@ -68,3 +69,5 @@ set setup.Start = task () {
     setup.print()
     true
 }
+
+setup

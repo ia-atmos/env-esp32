@@ -8,7 +8,7 @@
 ;; Build & flash:
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/sleep_deep.atm build flash monitor
 
-include "../../env/sleep.atm"
+val sleep = import "../../env/sleep.atm"
 
 val boots = sleep.rtc_get_int("boots", 0) + 1
 val prev  = sleep.rtc_get_string("last_cause", "none")

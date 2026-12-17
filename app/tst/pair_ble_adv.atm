@@ -7,7 +7,7 @@
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_ble_adv.atm build
 ;;   idf.py -p /dev/ttyUSB0 flash monitor
 
-include "../../env/ble.atm"
+val ble = import "../../env/ble.atm"
 
 ble.start([name="atmos-beacon"])
 print("BLE beacon atmos-beacon | MAC:", ble.get_mac())

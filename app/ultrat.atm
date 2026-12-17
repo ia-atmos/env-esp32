@@ -7,8 +7,11 @@
 ;; The Lua version left the choice of the mode unwritten (modes.Select
 ;; and modes.Run were empty): this one always fights in ISeeYou.
 
-include "ultrat/setup.atm"
-include "ultrat/modes.atm"
+val ir      = import "../env/ir.atm"
+val board   = import "ultrat/board.atm"
+val drv8833 = import "ultrat/drv8833.atm"
+val setup   = import "ultrat/setup.atm"
+val modes   = import "ultrat/modes.atm"
 
 ir.start(board.IR_PIN)
 drv8833.setup(board.MA1, board.MA2, board.MB1, board.MB2)

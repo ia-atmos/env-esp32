@@ -6,9 +6,7 @@
 ;; `raw` is an integer (the Lua version gave a hexadecimal string, for
 ;; its 32-bit integers).
 
-include "esp32.atm"
-
-```:prelude
+```:prelude.c
 static drv_evt_t esp_ir_evt;
 
 static AStatus esp_ir_start (AVal pin, AVal glitch, AVal idle) {
@@ -32,10 +30,10 @@ static void esp_ir_quit (void) {
 val ir = []
 
 ;; options: [glitch_ns=1250, idle_ns=15000000]
-func ir.start (io, options) {
+func ir.start (num, options) {
     val glitch = if options => options.glitch_ns => nil
     val idle   = if options => options.idle_ns   => nil
-    `st = esp_ir_start($io, $glitch, $idle);`
+    `st = esp_ir_start($num, $glitch, $idle);`
 }
 
 func ir.stop () {
@@ -64,3 +62,5 @@ set esp32.drain@(`:number DRV_SRC_IR`) = func () {
         time     = `:number esp_ir_evt.time_us / A_CLOCK_US`,
     ])
 }
+
+ir

@@ -6,9 +6,8 @@
 ;;
 ;; Both are subtags of `:gpio`, which awakes on either.
 
-include "esp32.atm"
 
-```:prelude
+```:prelude.c
 static drv_evt_t esp_gpio_evt;
 
 static AStatus esp_gpio_setup (AVal pin, AVal mode) {
@@ -125,37 +124,37 @@ static AStatus esp_pwm_fade (AVal ch, AVal duty, AVal ms) {
 val gpio = []
 
 ;; mode: "input", "input_pullup", "input_pulldown", "output", "open_drain"
-func gpio.setup (io, mode) {
-    `st = esp_gpio_setup($io, $mode);`
+func gpio.setup (num, mode) {
+    `st = esp_gpio_setup($num, $mode);`
 }
 set gpio.mode = gpio.setup
 
 ;; the level of the pin: 0 or 1
-func gpio.read (io) {
+func gpio.read (num) {
     var v = nil
-    `st = esp_gpio_read($io, &$v);`
+    `st = esp_gpio_read($num, &$v);`
     v
 }
 
 ;; value: a boolean, or a number (0 is low)
-func gpio.write (io, value) {
-    `st = esp_gpio_write($io, $value);`
+func gpio.write (num, value) {
+    `st = esp_gpio_write($num, $value);`
 }
 
 ;; edge: "rising", "falling", "both", or "change" (the default)
-func gpio.watch (io, edge) {
-    `st = esp_gpio_watch($io, $edge);`
+func gpio.watch (num, edge) {
+    `st = esp_gpio_watch($num, $edge);`
 }
 
-func gpio.unwatch (io) {
-    `st = esp_gpio_unwatch($io);`
+func gpio.unwatch (num) {
+    `st = esp_gpio_unwatch($num);`
 }
 
 ;; atten: "0db", "2.5db", "6db", "11db", "12db" (the default), or 0, 2,
 ;; 6, 11, 12
-func gpio.read_adc (io, atten) {
+func gpio.read_adc (num, atten) {
     var v = nil
-    `st = esp_gpio_read_adc($io, $atten, &$v);`
+    `st = esp_gpio_read_adc($num, $atten, &$v);`
     v
 }
 
@@ -163,12 +162,12 @@ func gpio.setup_pwm (channel, freq, resolution) {
     `st = esp_pwm_setup($channel, $freq, $resolution);`
 }
 
-func gpio.attach_pwm (io, channel) {
-    `st = esp_pwm_attach($io, $channel);`
+func gpio.attach_pwm (num, channel) {
+    `st = esp_pwm_attach($num, $channel);`
 }
 
-func gpio.detach_pwm (io) {
-    `st = esp_pwm_detach($io);`
+func gpio.detach_pwm (num) {
+    `st = esp_pwm_detach($num);`
 }
 
 func gpio.stop_pwm (channel) {
@@ -202,3 +201,5 @@ set esp32.drain@(`:number DRV_SRC_GPIO`) = func () {
         ])
     }
 }
+
+gpio

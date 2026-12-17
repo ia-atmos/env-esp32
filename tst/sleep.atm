@@ -1,8 +1,8 @@
 ;; sleep: wakeup/reset info, RTC memory, light sleep, :sleep.before/:sleep.wake,
 ;; validation errors, and deep sleep on the host.
 
-include "../env/sleep.atm"
-include "../env/gpio.atm"
+val sleep = import "../env/sleep.atm"
+val gpio = import "../env/gpio.atm"
 
 ;; Boot diagnostics (from tst/sleep.script)
 val causes = sleep.causes()

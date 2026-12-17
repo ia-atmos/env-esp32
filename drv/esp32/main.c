@@ -1,7 +1,7 @@
 // The entry of the board: initializes the system, then runs the Atmos
-// program with the generic driver of the runtime (rt/main.c of
+// program with the generic driver of the runtime (src/runtime/main.c of
 // ia-atmos/lang, compiled with `-Dmain=atmos_main`), which calls the
-// `step` of the environments of env/esp32.atm.
+// `sleep` and the `step` of the environment of env/env.atm.
 
 #include <stdbool.h>
 #include <stdio.h>
