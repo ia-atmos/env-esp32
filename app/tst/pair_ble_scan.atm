@@ -9,6 +9,7 @@
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_ble_scan.atm build
 ;;   idf.py -p /dev/ttyUSB1 flash monitor
 
+import to
 val ble = import "../../env/ble.atm"
 
 ble.start()
@@ -28,9 +29,9 @@ spawn {
 
 loop {
     val a = await :ble.adv
-    if a.name == "atmos-beacon" {
+    if a.name ?? ("atmos-beacon") {
         print("beacon", a.addr, "rssi", a.rssi, "data", a.data)
     } else {
-        set others@(a.addr) = true
+        set others@(to.tag(a.addr, :hash)) = true
     }
 }

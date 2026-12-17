@@ -21,9 +21,9 @@ if !(await setup.Start()) {
 }
 
 loop {
-    await :ir [repeat=false] until it.command == setup.start
+    await :ir [repeat=false, command=setup.start]
     print("start")
-    watching :ir [repeat=false] until it.command == setup.stop {
+    watching :ir [repeat=false, command=setup.stop] {
         await modes.ISeeYou()
     }
     drv8833.reset()

@@ -34,7 +34,7 @@ if(NOT CMAKE_BUILD_EARLY_EXPANSION)
     set(ATMOS "${ATMOS_LANG}/atmos")
     execute_process(
         COMMAND ${CMAKE_COMMAND} -E env "PATH=/usr/bin:/bin:$ENV{PATH}"
-                make -C "${ATMOS_LANG}" atmos CC=cc
+                make -C "${ATMOS_LANG}" atmos "CC=cc -D_DEFAULT_SOURCE -Wl,--no-as-needed -lm"
         RESULT_VARIABLE RES OUTPUT_QUIET)
     if(NOT RES EQUAL 0)
         message(FATAL_ERROR "the Atmos compiler did not build (${ATMOS_LANG})")

@@ -10,7 +10,8 @@
 ;; Build & flash (requires default microsecond clock, not ATMOS_TIME_MS):
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/clock_us.atm build flash monitor
 
-include "../../env/gpio.atm"
+import to
+val gpio = import "../../env/gpio.atm"
 
 print("=== esp_timer clock benchmark (no busy waiting) ===")
 if 1ms < 1000 {
@@ -18,22 +19,22 @@ if 1ms < 1000 {
 }
 
 task BenchAwait (target, n) {
-    var lo = 999999999
-    var hi = 0
-    var sum = 0
+    var b_lo = 999999999
+    var b_hi = 0
+    var b_sum = 0
     await(1ms)
-    var prev = clock.now
+    var b_prev = clock.now
     loop i in n {
         await(target)
         val now = clock.now
-        val dt = now - prev
-        set prev = now
-        if dt < lo { set lo = dt }
-        if dt > hi { set hi = dt }
-        set sum = sum + dt
+        val dt = now - b_prev
+        set b_prev = now
+        if dt < b_lo { set b_lo = dt }
+        if dt > b_hi { set b_hi = dt }
+        set b_sum = b_sum + dt
     }
-    print(string.format("  await(%4d us) x%d -> min=%4d  avg=%.1f  max=%4d us",
-                        target, n, lo, sum / n, hi))
+    print(to.stringf("  await(%4d us) x%d -> min=%4d  avg=%.1f  max=%4d us",
+                        target, n, b_lo, b_sum / n, b_hi))
 }
 
 print("[1] Reaction floor & sub-ms awaits:")
@@ -61,7 +62,7 @@ loop i in 1000 {
     if dt > hi { set hi = dt }
     set sum = sum + dt
 }
-print(string.format("  1kHz + 8xADC -> min=%4d  avg=%.1f  max=%4d us | total=%.1f ms",
+print(to.stringf("  1kHz + 8xADC -> min=%4d  avg=%.1f  max=%4d us | total=%.1f ms",
                     lo, sum / 1000, hi, (clock.now - t_start) / 1000))
 
 print("[3] 8-channel mux scan with await(10) per channel (100 scans):")
@@ -82,7 +83,7 @@ loop i in 100 {
     set sum = sum + scan_us
     await(1ms)
 }
-print(string.format("  8x(await(10)+ADC) -> min=%4d  avg=%.1f  max=%4d us",
+print(to.stringf("  8x(await(10)+ADC) -> min=%4d  avg=%.1f  max=%4d us",
                     lo, sum / 100, hi))
 
 print("[4] Continuous 1 kHz loop + BOOT button (GPIO 0) wakeup latency:")
@@ -92,7 +93,7 @@ gpio.watch(0, "falling")
 spawn {
     loop {
         val e = await :gpio.change [pin=0, edge="falling"]
-        print(string.format("  [BOOT] woke in %d us (event=%d now=%d)",
+        print(to.stringf("  [BOOT] woke in %d us (event=%d now=%d)",
                             clock.now - e.time, e.time, clock.now))
         await(50ms)
     }
@@ -114,6 +115,6 @@ loop {
         if dt > h { set h = dt }
         set s = s + dt
     }
-    print(string.format("  [1kHz #%d] min=%4d  avg=%.1f  max=%4d us",
+    print(to.stringf("  [1kHz #%d] min=%4d  avg=%.1f  max=%4d us",
                         sec, l, s / 1000, h))
 }

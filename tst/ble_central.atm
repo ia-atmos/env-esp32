@@ -22,9 +22,9 @@ spawn {
             e ?? :ble.disconnected     => print(:disconnected, e.conn, e.addr, e.role, e.reason, e.time)
             e ?? :ble.scan             => print(:scan, e.status)
             e ?? :ble.client.read      => print(:read, e.conn, e.uuid, e.data, e.status)
-            e ?? :ble.client.write     => print(:write, e.conn, e.uuid == LED, e.status)
-            e ?? :ble.client.subscribe => print(:subscribe, e.conn, e.uuid == BTN, e.on, e.status)
-            e ?? :ble.client.notify    => print(:notify, e.conn, e.uuid == BTN, e.data, e.indication, e.time)
+            e ?? :ble.client.write     => print(:write, e.conn, e.uuid ?? LED, e.status)
+            e ?? :ble.client.subscribe => print(:subscribe, e.conn, e.uuid ?? BTN, e.on, e.status)
+            e ?? :ble.client.notify    => print(:notify, e.conn, e.uuid ?? BTN, e.data, e.indication, e.time)
         }
     }
 }

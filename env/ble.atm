@@ -36,7 +36,7 @@ static drv_ble_stats_t esp_ble_st;
 static char            esp_ble_mac[18];
 
 static AVal esp_ble_get (ATab* t, const char* k) {
-    AVal ks = a_strz(k);
+    AVal ks = a_tagz(k);
     AVal v = a_tab_get(t, ks);
     a_dec(ks);
     return v;
@@ -209,7 +209,7 @@ static AStatus esp_ble_value (AVal uuid, AVal* ret) {
     int len = 0;
     AStatus st = esp_str("ble.get", 1, uuid, &u);
     if (st == A_OK) st = esp_chk(drv_ble_get(u, &v, &len));
-    if (st == A_OK) a_set(ret, a_str((const char*) v, len));
+    if (st == A_OK) a_set(ret, a_bytes((const char*) v, len));
     return st;
 }
 
@@ -224,7 +224,7 @@ static void esp_ble_uuids (AVal* ret) {
     AVal vec = a_tab();
     ATab* vt = A_TAB_OF(vec);
     for (int i=0; i<esp_ble_evt.nuuids; i++) {
-        AVal s = a_strz(esp_ble_evt.uuids[i]);
+        AVal s = a_bytesz(esp_ble_evt.uuids[i]);
         a_tab_set(vt, a_int(i), s);
         a_dec(s);
     }
@@ -289,7 +289,7 @@ static AStatus esp_ble_sub (AVal conn, AVal uuid, bool on) {
 static drv_ble_peer_t esp_ble_peer;
 
 static void esp_ble_put (ATab* t, const char* k, AVal v) {
-    AVal ks = a_strz(k);
+    AVal ks = a_tagz(k);
     a_tab_set(t, ks, v);
     a_dec(ks);
     a_dec(v);
@@ -314,7 +314,7 @@ static AStatus esp_ble_services (AVal conn, AVal* ret) {
                 continue;
             }
             AVal cv = a_tab();
-            esp_ble_put(A_TAB_OF(cv), "uuid",     a_strz(ch->uuid));
+            esp_ble_put(A_TAB_OF(cv), "uuid",     a_bytesz(ch->uuid));
             esp_ble_put(A_TAB_OF(cv), "read",     a_bool(ch->flags & DRV_BLE_F_READ));
             esp_ble_put(A_TAB_OF(cv), "write",    a_bool(ch->flags & DRV_BLE_F_WRITE));
             esp_ble_put(A_TAB_OF(cv), "notify",   a_bool(ch->flags & DRV_BLE_F_NOTIFY));
@@ -322,7 +322,7 @@ static AStatus esp_ble_services (AVal conn, AVal* ret) {
             a_tab_set(A_TAB_OF(cs), a_int(n++), cv);
             a_dec(cv);
         }
-        esp_ble_put(A_TAB_OF(sv), "uuid",  a_strz(esp_ble_peer.svcs[i]));
+        esp_ble_put(A_TAB_OF(sv), "uuid",  a_bytesz(esp_ble_peer.svcs[i]));
         esp_ble_put(A_TAB_OF(sv), "chars", cs);
         a_tab_set(A_TAB_OF(vs), a_int(i), sv);
         a_dec(sv);
@@ -381,7 +381,7 @@ func ble.disconnect (conn) {
 
 func ble.get_mac () {
     `st = esp_chk(drv_ble_get_mac(esp_ble_mac));`
-    `:string esp_ble_mac`
+    `:bytes esp_ble_mac`
 }
 
 ;; options: [duration, active=true, duplicates=false]
@@ -442,26 +442,26 @@ set esp32.drain@(`:number DRV_SRC_BLE`) = func () {
     ifs {
         kind == `:number DRV_BLE_CONNECTED` => emit(:ble.connected [
             conn = conn,
-            addr = `:string esp_ble_evt.addr`,
+            addr = `:bytes esp_ble_evt.addr`,
             role = role,
             time = time,
         ])
         kind == `:number DRV_BLE_DISCONNECTED` => emit(:ble.disconnected [
             conn   = if conn < 0 => nil => conn,
-            addr   = `:string esp_ble_evt.addr`,
+            addr   = `:bytes esp_ble_evt.addr`,
             role   = role,
             reason = `:number esp_ble_evt.reason`,
             time   = time,
         ])
         kind == `:number DRV_BLE_WRITE` => emit(:ble.write [
             conn = conn,
-            uuid = `:string drv_ble_chr_uuid(esp_ble_evt.chr)`,
-            data = `:atmos a_str((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
+            uuid = `:bytes drv_ble_chr_uuid(esp_ble_evt.chr)`,
+            data = `:atmos a_bytes((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
             time = time,
         ])
         kind == `:number DRV_BLE_SUBSCRIBE` => emit(:ble.subscribe [
             conn     = conn,
-            uuid     = `:string drv_ble_chr_uuid(esp_ble_evt.chr)`,
+            uuid     = `:bytes drv_ble_chr_uuid(esp_ble_evt.chr)`,
             notify   = `:boolean esp_ble_evt.notify`,
             indicate = `:boolean esp_ble_evt.indicate`,
             time     = time,
@@ -474,47 +474,47 @@ set esp32.drain@(`:number DRV_SRC_BLE`) = func () {
         kind == `:number DRV_BLE_ADV` => {
             var uuids = nil
             `esp_ble_uuids(&$uuids);`
-            val name = `:string esp_ble_evt.name`
+            val name = `:bytes esp_ble_evt.name`
             emit(:ble.adv [
-                addr        = `:string esp_ble_evt.addr`,
+                addr        = `:bytes esp_ble_evt.addr`,
                 rssi        = `:number esp_ble_evt.rssi`,
-                name        = if name == "" => nil => name,
+                name        = if #name == 0 => nil => name,
                 uuids       = uuids,
                 data        = if `:boolean esp_ble_evt.len > 0`
-                              => `:atmos a_str((const char*) esp_ble_evt.data, esp_ble_evt.len)`
+                              => `:atmos a_bytes((const char*) esp_ble_evt.data, esp_ble_evt.len)`
                               => nil,
                 connectable = `:boolean esp_ble_evt.connectable`,
                 time        = time,
             ])
         }
         kind == `:number DRV_BLE_SCAN_DONE` => emit(:ble.scan [
-            status = `:string esp_ble_evt.status`,
+            status = `:bytes esp_ble_evt.status`,
             time   = time,
         ])
         kind == `:number DRV_BLE_CLIENT_READ` => emit(:ble.client.read [
             conn   = conn,
-            uuid   = `:string esp_ble_evt.uuid`,
-            data   = `:atmos a_str((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
-            status = `:string esp_ble_evt.status`,
+            uuid   = `:bytes esp_ble_evt.uuid`,
+            data   = `:atmos a_bytes((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
+            status = `:bytes esp_ble_evt.status`,
             time   = time,
         ])
         kind == `:number DRV_BLE_CLIENT_WRITE` => emit(:ble.client.write [
             conn   = conn,
-            uuid   = `:string esp_ble_evt.uuid`,
-            status = `:string esp_ble_evt.status`,
+            uuid   = `:bytes esp_ble_evt.uuid`,
+            status = `:bytes esp_ble_evt.status`,
             time   = time,
         ])
         kind == `:number DRV_BLE_CLIENT_SUBSCRIBE` => emit(:ble.client.subscribe [
             conn   = conn,
-            uuid   = `:string esp_ble_evt.uuid`,
+            uuid   = `:bytes esp_ble_evt.uuid`,
             on     = `:boolean esp_ble_evt.notify`,
-            status = `:string esp_ble_evt.status`,
+            status = `:bytes esp_ble_evt.status`,
             time   = time,
         ])
         kind == `:number DRV_BLE_CLIENT_NOTIFY` => emit(:ble.client.notify [
             conn       = conn,
-            uuid       = `:string esp_ble_evt.uuid`,
-            data       = `:atmos a_str((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
+            uuid       = `:bytes esp_ble_evt.uuid`,
+            data       = `:atmos a_bytes((const char*) esp_ble_evt.data, esp_ble_evt.len)`,
             indication = `:boolean esp_ble_evt.indicate`,
             time       = time,
         ])

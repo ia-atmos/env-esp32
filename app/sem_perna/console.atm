@@ -9,8 +9,11 @@
 ;;     and emitting `:console.line [source, line]` globally for every complete
 ;;     command line from either "usb" or "ble".
 
-include "../../env/ble.atm"
-include "../../env/uart.atm"
+import data
+import to
+import vector
+val ble  = import "../../env/ble.atm"
+val uart = import "../../env/uart.atm"
 
 val console = [
     BLE_NAME        = "LineFollower",
@@ -31,10 +34,10 @@ val console = [
 ;; Prints `text` to USB Serial and, when a BLE client is subscribed, enqueues
 ;; each line for paced notification (drops newest if queue is full).
 func console.log (text) {
-    val s = tostring(text)
+    val s = to.string(text)
     print(s)
     if console.subscribed {
-        val parts = string.split(s, "\n")
+        val parts = vector.slices(s, "\n")
         var added = false
         loop _, ln in parts {
             if #console.tx_q < console.BLE_QUEUE_LINES {
@@ -52,18 +55,16 @@ func console.log (text) {
 ;; non-empty \r/\n-terminated line and returning any trailing partial line.
 func console.feed_rx (buf, chunk) {
     var acc = buf
-    val n = #chunk
-    loop i in n {
-        val ch = string.sub(chunk, i, i)
-        if (ch == "\n") || (ch == "\r") {
+    loop _, b in chunk {
+        if (b == '\n') || (b == '\r') {
             if #acc > 0 {
                 val line = acc
-                set acc = ""
+                set acc = data.copy("")
                 emit @:global (:console.line [source="ble", line=line])
             }
         } else {
             if #acc < console.RX_LINE_MAX {
-                set acc = acc ++ ch
+                set acc@+ = b
             }
         }
     }
@@ -100,7 +101,7 @@ set console.Run = task () {
             set console.subscribed = false
             set console.payload    = 20
             vector.clear(console.tx_q)
-            var rx_buf = ""
+            var rx_buf = data.copy("")
 
             watching :ble.disconnected [conn=c.conn] {
                 defer {
@@ -149,7 +150,8 @@ set console.Run = task () {
                         loop {
                             until off >= total
                             val step = console.payload
-                            val chunk = string.sub(line, off, off + step - 1)
+                            val stop = if (off + step) > total => total => (off + step)
+                            val chunk = data.copy(line@(off, stop))
                             if ble.set(console.NUS_TX, chunk) {
                                 set off = off + step
                             }
@@ -161,3 +163,5 @@ set console.Run = task () {
         }
     }
 }
+
+console

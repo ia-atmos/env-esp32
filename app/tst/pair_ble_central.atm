@@ -50,12 +50,12 @@ loop {
             par {
                 loop {
                     val n = await :ble.client.notify [conn=c.conn]
-                    print(if n.uuid == BTN => "BTN" => "COUNT", n.data)
+                    print(if n.uuid ?? BTN => "BTN" => "COUNT", n.data)
                 }
             } with {
                 loop {
                     val r = await :ble.client.write [conn=c.conn]
-                    if r.status != "success" {
+                    if r.status !? ("success") {
                         print("write failed")
                     }
                 }

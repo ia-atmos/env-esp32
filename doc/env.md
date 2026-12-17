@@ -52,7 +52,7 @@ When the program ends, also with an error, the `finalize` of the
 environment stops each module that holds a resource, in the reverse
 order of import: `espnow.stop` (with `reason="quit"`), `wifi.stop` (the radio
 turns off), `ble.stop`, `preferences.close` (which commits what is
-pending), and `ir.stop`. Since `finalize` runs after the variables of the program are
+pending), `pcnt.stop`, `uart.stop`, and `ir.stop`. Since `finalize` runs after the variables of the program are
 released, these stops are kept in C (`esp_quit_add` in
 `env/env.atm`), not in an Atmos table. `gpio` has no stop: it only
 configures pins.

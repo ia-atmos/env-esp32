@@ -55,7 +55,7 @@ static AStatus esp_wifi_opt_int (const char* fn, const char* k, AVal v, int* out
 }
 
 static void esp_wifi_put (ATab* t, const char* k, AVal v) {
-    AVal ks = a_strz(k);
+    AVal ks = a_tagz(k);
     a_tab_set(t, ks, v);
     a_dec(ks);
     a_dec(v);
@@ -63,7 +63,7 @@ static void esp_wifi_put (ATab* t, const char* k, AVal v) {
 
 static void esp_wifi_put_str_nz (ATab* t, const char* k, const char* s) {
     if (s != NULL && s[0] != '\0') {
-        esp_wifi_put(t, k, a_strz(s));
+        esp_wifi_put(t, k, a_bytesz(s));
     }
 }
 
@@ -114,7 +114,7 @@ static AStatus esp_wifi_info (AVal* ret) {
     }
     AVal t = a_tab();
     ATab* tb = A_TAB_OF(t);
-    esp_wifi_put(tb, "state", a_strz(info.state));
+    esp_wifi_put(tb, "state", a_bytesz(info.state));
     esp_wifi_put(tb, "ap_active", a_bool(info.ap_active));
     esp_wifi_put_str_nz(tb, "mac", info.mac);
     esp_wifi_put_str_nz(tb, "ap_mac", info.ap_mac);
@@ -145,11 +145,11 @@ static void esp_wifi_scan_aps (int n, AVal* ret) {
         }
         AVal item = a_tab();
         ATab* it = A_TAB_OF(item);
-        esp_wifi_put(it, "ssid", a_strz(ap.ssid));
-        esp_wifi_put(it, "bssid", a_strz(ap.bssid));
+        esp_wifi_put(it, "ssid", a_bytesz(ap.ssid));
+        esp_wifi_put(it, "bssid", a_bytesz(ap.bssid));
         esp_wifi_put(it, "rssi", a_int(ap.rssi));
         esp_wifi_put(it, "channel", a_int(ap.channel));
-        esp_wifi_put(it, "auth", a_strz(ap.auth));
+        esp_wifi_put(it, "auth", a_bytesz(ap.auth));
         a_tab_set(vt, a_int(i), item);
         a_dec(item);
     }
@@ -209,7 +209,7 @@ func wifi.stop_ap () {
 
 func wifi.status () {
     `st = esp_chk(drv_wifi_status(&esp_wifi_st));`
-    `:string esp_wifi_st`
+    `:bytes esp_wifi_st`
 }
 
 func wifi.info () {
@@ -220,7 +220,7 @@ func wifi.info () {
 
 func wifi.get_mac () {
     `st = esp_chk(drv_wifi_get_mac(esp_wifi_mac));`
-    `:string esp_wifi_mac`
+    `:bytes esp_wifi_mac`
 }
 
 func wifi.get_channel () {
@@ -234,21 +234,21 @@ set esp32.drain@(`:number DRV_SRC_WIFI`) = func () {
     val kind = `:number esp_wifi_evt.kind`
     ifs {
         kind == `:number DRV_WIFI_CONNECTED` => emit(:wifi.connected [
-            ssid    = `:string esp_wifi_evt.ssid`,
-            bssid   = `:string esp_wifi_evt.bssid`,
+            ssid    = `:bytes esp_wifi_evt.ssid`,
+            bssid   = `:bytes esp_wifi_evt.bssid`,
             channel = `:number esp_wifi_evt.channel`,
             time    = time,
         ])
         kind == `:number DRV_WIFI_DISCONNECTED` => emit(:wifi.disconnected [
-            ssid   = `:string esp_wifi_evt.ssid`,
-            bssid  = `:string esp_wifi_evt.bssid`,
+            ssid   = `:bytes esp_wifi_evt.ssid`,
+            bssid  = `:bytes esp_wifi_evt.bssid`,
             reason = `:number esp_wifi_evt.reason`,
             time   = time,
         ])
         kind == `:number DRV_WIFI_GOT_IP` => emit(:wifi.got_ip [
-            ip      = `:string esp_wifi_evt.ip`,
-            netmask = `:string esp_wifi_evt.netmask`,
-            gateway = `:string esp_wifi_evt.gateway`,
+            ip      = `:bytes esp_wifi_evt.ip`,
+            netmask = `:bytes esp_wifi_evt.netmask`,
+            gateway = `:bytes esp_wifi_evt.gateway`,
             changed = `:boolean esp_wifi_evt.changed`,
             time    = time,
         ])
@@ -256,9 +256,9 @@ set esp32.drain@(`:number DRV_SRC_WIFI`) = func () {
             time = time,
         ])
         kind == `:number DRV_WIFI_SCAN_DONE` => {
-            val status = `:string esp_wifi_evt.scan_status`
+            val status = `:bytes esp_wifi_evt.scan_status`
             var aps = nil
-            if status == "success" {
+            if status ?? ("success") {
                 `esp_wifi_scan_aps(esp_wifi_evt.scan_count, &$aps);`
             }
             emit(:wifi.scan [
@@ -268,19 +268,19 @@ set esp32.drain@(`:number DRV_SRC_WIFI`) = func () {
             ])
         }
         kind == `:number DRV_WIFI_AP_CONNECTED` => emit(:wifi.ap.connected [
-            mac  = `:string esp_wifi_evt.bssid`,
+            mac  = `:bytes esp_wifi_evt.bssid`,
             aid  = `:number esp_wifi_evt.aid`,
             time = time,
         ])
         kind == `:number DRV_WIFI_AP_DISCONNECTED` => emit(:wifi.ap.disconnected [
-            mac    = `:string esp_wifi_evt.bssid`,
+            mac    = `:bytes esp_wifi_evt.bssid`,
             aid    = `:number esp_wifi_evt.aid`,
             reason = `:number esp_wifi_evt.reason`,
             time   = time,
         ])
         kind == `:number DRV_WIFI_AP_STA_IP` => emit(:wifi.ap.sta_ip [
-            mac  = `:string esp_wifi_evt.bssid`,
-            ip   = `:string esp_wifi_evt.ip`,
+            mac  = `:bytes esp_wifi_evt.bssid`,
+            ip   = `:bytes esp_wifi_evt.ip`,
             time = time,
         ])
     }

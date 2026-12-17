@@ -8,13 +8,11 @@
 ;;
 ;; Subtag of `:pcnt`.
 
-include "esp32.atm"
-
-```:prelude
+```:prelude.c
 static drv_pcnt_evt_t esp_pcnt_evt;
 
 static AVal esp_pcnt_get (ATab* t, const char* k) {
-    AVal ks = a_strz(k);
+    AVal ks = a_tagz(k);
     AVal v  = a_tab_get(t, ks);
     a_dec(ks);
     return v;
@@ -129,8 +127,8 @@ static void esp_pcnt_quit (void) {
 val pcnt = []
 
 ;; options: [pin_b, mode, pull="none", invert=false, glitch_ns=1000]
-func pcnt.setup (unit, io_a, options) {
-    `st = esp_pcnt_setup($unit, $io_a, $options);`
+func pcnt.setup (unit, num_a, options) {
+    `st = esp_pcnt_setup($unit, $num_a, $options);`
 }
 
 func pcnt.stop (unit) {
@@ -163,3 +161,5 @@ set esp32.drain@(`:number DRV_SRC_PCNT`) = func () {
         time  = `:number esp_pcnt_evt.time_us / A_CLOCK_US`,
     ])
 }
+
+pcnt

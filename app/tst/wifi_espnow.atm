@@ -11,6 +11,7 @@
 ;; Build & flash:
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/wifi_espnow.atm build flash monitor
 
+import to
 val wifi = import "../../env/wifi.atm"
 val espnow = import "../../env/espnow.atm"
 
@@ -44,7 +45,7 @@ par {
     var seq = 0
     loop on 3s {
         set seq = seq + 1
-        val msg = string.format("PING #%d (wifi=%s ch=%d)",
+        val msg = to.stringf("PING #%d (wifi=%s ch=%d)",
                                 seq, wifi.status(), espnow.get_channel())
         espnow.send(BCAST, msg)
         val s = await :espnow.send

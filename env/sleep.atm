@@ -27,14 +27,14 @@ static const char*      esp_rtc_s;
 static int              esp_rtc_found;
 
 static AVal esp_sleep_get (ATab* t, const char* k) {
-    AVal ks = a_strz(k);
+    AVal ks = a_tagz(k);
     AVal v = a_tab_get(t, ks);
     a_dec(ks);
     return v;
 }
 
 static void esp_sleep_put (ATab* t, const char* k, AVal v) {
-    AVal ks = a_strz(k);
+    AVal ks = a_tagz(k);
     a_tab_set(t, ks, v);
     a_dec(ks);
     a_dec(v);
@@ -200,7 +200,7 @@ static AVal esp_sleep_causes_vec (const drv_sleep_wake_t* w) {
     AVal vec = a_tab();
     ATab* vt = A_TAB_OF(vec);
     for (int i = 0; i < w->causes_n; i++) {
-        AVal s = a_strz(w->causes[i]);
+        AVal s = a_bytesz(w->causes[i]);
         a_tab_set(vt, a_int(i), s);
         a_dec(s);
     }
@@ -219,7 +219,7 @@ static AVal esp_sleep_pins_vec (const drv_sleep_wake_t* w) {
 static void esp_sleep_wake_tab (const drv_sleep_wake_t* w, AVal* ret) {
     AVal t = a_tab();
     ATab* tb = A_TAB_OF(t);
-    esp_sleep_put(tb, "cause",  a_strz(w->cause ? w->cause : "none"));
+    esp_sleep_put(tb, "cause",  a_bytesz(w->cause ? w->cause : "none"));
     esp_sleep_put(tb, "causes", esp_sleep_causes_vec(w));
     esp_sleep_put(tb, "pins",   esp_sleep_pins_vec(w));
     esp_sleep_put(tb, "slept",  a_int(w->slept_us / A_CLOCK_US));
@@ -342,7 +342,7 @@ func sleep.light (arg) {
 
 func sleep.cause () {
     `drv_sleep_info(&esp_sleep_wake);`
-    `:string (esp_sleep_wake.cause ? esp_sleep_wake.cause : "none")`
+    `:bytes (esp_sleep_wake.cause ? esp_sleep_wake.cause : "none")`
 }
 
 func sleep.causes () {
@@ -358,7 +358,7 @@ func sleep.wakeup_pins () {
 }
 
 func sleep.reset_reason () {
-    `:string drv_sleep_reset_reason()`
+    `:bytes drv_sleep_reset_reason()`
 }
 
 func sleep.rtc_put_int (key, value) {
@@ -387,7 +387,7 @@ func sleep.rtc_put_string (key, value) {
 
 func sleep.rtc_get_string (key, default) {
     `st = esp_rtc_get_str($key, &esp_rtc_found);`
-    if `:boolean esp_rtc_found` => `:string esp_rtc_s` => default
+    if `:boolean esp_rtc_found` => `:bytes esp_rtc_s` => default
 }
 
 func sleep.rtc_is_key (key) {

@@ -295,7 +295,7 @@ Sends a message, without waiting: the result comes as
 ```atmos
 espnow.send(peer, "hello")
 val r = await :espnow.send [mac=peer]
-if r.status == "success" {
+if r.status ?? ("success") {
     print("delivered")
 }
 ```
@@ -367,7 +367,7 @@ APSTA) mode if needed. A scan in progress is an error.
 ```atmos
 wifi.scan([max_aps=10])
 val s = await :wifi.scan
-if s.status == "success" {
+if s.status ?? ("success") {
     loop _, ap in s.aps {
         print(ap.ssid, ap.rssi, ap.channel, ap.auth)
     }
@@ -774,7 +774,7 @@ spawn debug.Mem(:button)    ;; at each :button
 
 ## 10. `pcnt`
 
-`include "../env/pcnt.atm"`: hardware Pulse Counter (PCNT) units `0` to `7`,
+`val pcnt = import "../env/pcnt.atm"`: hardware Pulse Counter (PCNT) units `0` to `7`,
 for quadrature encoders and high-rate pulse counting with zero CPU interrupts
 per edge. Each unit maintains an overflow-free signed 32-bit count and supports
 a hardware watchpoint that emits **[`:pcnt.reach`](#pcntreach)**.
@@ -801,7 +801,7 @@ active replaces its configuration.
     * `glitch_ns`: `integer`, `0` to `12787` (default `1000`, `0` disables the hardware glitch filter).
 
 ```atmos
-include "../env/pcnt.atm"
+val pcnt = import "../env/pcnt.atm"
 
 pcnt.setup(0, 21, [pin_b=22, mode="x2", pull="up", invert=true])
 pcnt.setup(1, 18, [pin_b=19, mode="x2", pull="up"])
@@ -843,7 +843,7 @@ active units.
 
 ## 11. `uart`
 
-`include "../env/uart.atm"`: hardware UART ports `0`, `1` and `2`, with
+`val uart = import "../env/uart.atm"`: hardware UART ports `0`, `1` and `2`, with
 event-driven RX and non-blocking buffered TX (zero busy waiting). Port `0` is
 the USB-serial console and coexists with built-in `print(...)`.
 
@@ -880,7 +880,7 @@ TX is busy are coalesced into one `:uart.send` carrying the total bytes sent).
 * **Returns:** `[rx_bytes, tx_bytes, dropped, overflows]`.
 
 ```atmos
-include "../env/uart.atm"
+val uart = import "../env/uart.atm"
 
 uart.start(0, [lines=true])
 watching :uart.stop [port=0] {
@@ -1030,7 +1030,7 @@ loop {
     watching :ble.disconnected [conn=c.conn] {
         loop {
             val w = await :ble.write [uuid=LED]
-            gpio.write(2, w.data == "1")
+            gpio.write(2, w.data ?? ("1"))
         }
     }
 }

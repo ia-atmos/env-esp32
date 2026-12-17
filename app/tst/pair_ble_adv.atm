@@ -7,6 +7,7 @@
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pair_ble_adv.atm build
 ;;   idf.py -p /dev/ttyUSB0 flash monitor
 
+import to
 val ble = import "../../env/ble.atm"
 
 ble.start([name="atmos-beacon"])
@@ -15,6 +16,6 @@ print("BLE beacon atmos-beacon | MAC:", ble.get_mac())
 var n = 0
 loop on 1s {
     set n = n + 1
-    ble.advertise([data=string.format("n=%d", n), connectable=false, interval=100ms])
+    ble.advertise([data=to.stringf("n=%d", n), connectable=false, interval=100ms])
     print("advertising n =", n)
 }

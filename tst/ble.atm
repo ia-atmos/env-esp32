@@ -38,8 +38,8 @@ spawn {
             e ?? :ble.connected    => print(:connected, e.conn, e.addr, e.time)
             e ?? :ble.disconnected => print(:disconnected, e.conn, e.addr, e.reason, e.time)
             e ?? :ble.mtu          => print(:mtu, e.conn, e.mtu)
-            e ?? :ble.subscribe    => print(:subscribe, e.conn, e.uuid == BTN, e.notify, e.indicate)
-            e ?? :ble.write        => print(:write, e.conn, e.uuid == LED, e.data, e.time)
+            e ?? :ble.subscribe    => print(:subscribe, e.conn, e.uuid ?? BTN, e.notify, e.indicate)
+            e ?? :ble.write        => print(:write, e.conn, e.uuid ?? LED, e.data, e.time)
             e ?? :ble.adv          => print(:adv, e.addr, e.rssi, e.name, #e.uuids, e.uuids@0, e.data, e.connectable)
             e ?? :ble.scan         => print(:scan, e.status, e.time)
         }

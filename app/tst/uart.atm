@@ -9,7 +9,8 @@
 ;; Build & flash:
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/uart.atm build flash monitor
 
-include "../../env/uart.atm"
+import to
+val uart = import "../../env/uart.atm"
 
 uart.start(0, [baud=115200, lines=true])
 print("UART0 console test ready. Type: ping | stats | quit | <anything>")
@@ -17,7 +18,7 @@ print("UART0 console test ready. Type: ping | stats | quit | <anything>")
 spawn {
     loop {
         val s = await :uart.send [port=0]
-        print(string.format("[TX done] port=%d bytes=%d t=%d", s.port, s.bytes, s.time))
+        print(to.stringf("[TX done] port=%d bytes=%d t=%d", s.port, s.bytes, s.time))
     }
 }
 
@@ -25,15 +26,15 @@ watching :uart.stop [port=0] {
     loop {
         val e = await :uart.recv [port=0]
         ifs {
-            e.data == "ping" => {
+            e.data ?? ("ping") => {
                 uart.write(0, "pong\n")
             }
-            e.data == "stats" => {
+            e.data ?? ("stats") => {
                 val st = uart.stats(0)
-                print(string.format("[STATS] rx=%d tx=%d dropped=%d ovf=%d",
+                print(to.stringf("[STATS] rx=%d tx=%d dropped=%d ovf=%d",
                                     st.rx_bytes, st.tx_bytes, st.dropped, st.overflows))
             }
-            e.data == "quit" => {
+            e.data ?? ("quit") => {
                 uart.write(0, "bye\n")
                 await :uart.send [port=0]
                 uart.stop(0)

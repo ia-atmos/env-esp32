@@ -1,6 +1,6 @@
 ;; clock: 1 kHz loop, early wakeup on a driver event, and sub-ms awaits
 
-include "../env/gpio.atm"
+val gpio = import "../env/gpio.atm"
 
 ;; 1. 1 kHz periodic loop (5 steps of 1ms)
 val t0 = clock.now

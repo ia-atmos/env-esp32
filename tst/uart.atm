@@ -1,6 +1,6 @@
 ;; uart: line mode, raw mode, non-blocking write + :uart.send, :uart.stop, stats, errors
 
-include "../env/uart.atm"
+val uart = import "../env/uart.atm"
 
 ;; Port 0: USB console in line mode; Port 1: custom pins in raw chunk mode
 uart.start(0, [baud=115200, lines=true])

@@ -10,8 +10,9 @@
 ;; Build & flash:
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/pcnt.atm build flash monitor
 
-include "../../env/pcnt.atm"
-include "../../env/gpio.atm"
+import to
+val pcnt = import "../../env/pcnt.atm"
+val gpio = import "../../env/gpio.atm"
 
 val STEP_TICKS  = 500
 val MM_PER_TICK = (3.14159265 * 32.0) / (7.0 * 2.0 * 51.5)
@@ -30,7 +31,7 @@ print("PCNT quadrature test ready (L=21/22 inv, R=18/19). Press BOOT to clear.")
 spawn {
     loop {
         val e = await :pcnt.reach
-        print(string.format("[WATCH] unit=%d reached %d ticks (t=%d)",
+        print(to.stringf("[WATCH] unit=%d reached %d ticks (t=%d)",
                             e.unit, e.count, e.time))
         if e.unit == 0 {
             set next0 = e.count + STEP_TICKS
@@ -64,5 +65,5 @@ loop on 500ms {
     val l = pcnt.read(0)
     val r = pcnt.read(1)
     val dist = (l + r) * 0.5 * MM_PER_TICK
-    print(string.format("encL=%6d  encR=%6d  dist=%.1f mm", l, r, dist))
+    print(to.stringf("encL=%6d  encR=%6d  dist=%.1f mm", l, r, dist))
 }

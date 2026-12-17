@@ -85,7 +85,7 @@ func espnow.send (mac, data) {
 
 func espnow.get_mac () {
     `st = esp_chk(drv_espnow_get_mac(esp_now_buf));`
-    `:string esp_now_buf`
+    `:bytes esp_now_buf`
 }
 
 func espnow.get_channel () {
@@ -100,13 +100,13 @@ func espnow.set_channel (channel) {
 
 set esp32.drain@(`:number DRV_SRC_ESPNOW`) = func () {
     `drv_espnow_next(&esp_now_evt);`
-    val mac  = `:string esp_now_evt.mac`
+    val mac  = `:bytes esp_now_evt.mac`
     val time = `:number esp_now_evt.time_us / A_CLOCK_US`
     val kind = `:number esp_now_evt.kind`
     ifs {
         kind == `:number DRV_ESPNOW_RECV` => emit(:espnow.recv [
             mac  = mac,
-            data = `:atmos a_str((const char*) esp_now_evt.data, esp_now_evt.len)`,
+            data = `:atmos a_bytes((const char*) esp_now_evt.data, esp_now_evt.len)`,
             time = time,
         ])
         kind == `:number DRV_ESPNOW_SEND` => emit(:espnow.send [
@@ -115,7 +115,7 @@ set esp32.drain@(`:number DRV_SRC_ESPNOW`) = func () {
             time   = time,
         ])
         kind == `:number DRV_ESPNOW_STOP` => emit(:espnow.stop [
-            reason = `:string esp_now_evt.reason`,
+            reason = `:bytes esp_now_evt.reason`,
             time   = time,
         ])
     }

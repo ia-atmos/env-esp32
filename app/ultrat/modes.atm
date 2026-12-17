@@ -1,5 +1,6 @@
 ;; The fighting modes.
 
+import math
 val drv8833 = import "drv8833.atm"
 val pid     = import "pid.atm"
 

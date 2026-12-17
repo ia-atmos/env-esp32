@@ -6,7 +6,7 @@
 end
 ==> ERROR:
  v  tst/quit.atm:19 (throw)
-==> boom
+==> :boom
 [drv 10ms] espnow.stop quit
 [drv 10ms] wifi.stop
 [drv 10ms] radio off

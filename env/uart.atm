@@ -6,14 +6,12 @@
 ;;      :uart.send [port, bytes, time]    pending TX bytes finished shifting out
 ;;      :uart.stop [port, reason, time]   port stopped ("stopped" or "quit")
 
-include "esp32.atm"
-
-```:prelude
+```:prelude.c
 static drv_uart_evt_t   esp_uart_evt;
 static drv_uart_stats_t esp_uart_st;
 
 static AVal esp_uart_get (ATab* t, const char* k) {
-    AVal ks = a_strz(k);
+    AVal ks = a_tagz(k);
     AVal v  = a_tab_get(t, ks);
     a_dec(ks);
     return v;
@@ -169,7 +167,7 @@ set esp32.drain@(`:number DRV_SRC_UART`) = func () {
     ifs {
         kind == `:number DRV_UART_RECV` => emit(:uart.recv [
             port = port,
-            data = `:atmos a_str((const char*) esp_uart_evt.data, esp_uart_evt.len)`,
+            data = `:atmos a_bytes((const char*) esp_uart_evt.data, esp_uart_evt.len)`,
             time = time,
         ])
         kind == `:number DRV_UART_SEND` => emit(:uart.send [
@@ -179,8 +177,10 @@ set esp32.drain@(`:number DRV_SRC_UART`) = func () {
         ])
         kind == `:number DRV_UART_STOP` => emit(:uart.stop [
             port   = port,
-            reason = `:string esp_uart_evt.reason`,
+            reason = `:bytes esp_uart_evt.reason`,
             time   = time,
         ])
     }
 }
+
+uart

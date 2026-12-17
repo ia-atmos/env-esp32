@@ -53,7 +53,7 @@ func ir.stats () {
 set esp32.drain@(`:number DRV_SRC_IR`) = func () {
     `drv_ir_next(&esp_ir_evt);`
     emit(:ir [
-        protocol = `:string esp_ir_evt.u.ir.protocol`,
+        protocol = `:bytes esp_ir_evt.u.ir.protocol`,
         address  = `:number esp_ir_evt.u.ir.address`,
         command  = `:number esp_ir_evt.u.ir.command`,
         raw      = `:number (int64_t) esp_ir_evt.u.ir.raw`,

@@ -12,6 +12,7 @@
 ;;   cd esp32 && idf.py -DATMOS_APP=$PWD/../app/tst/ble_peripheral.atm build
 ;;   idf.py -p /dev/ttyUSB0 flash monitor
 
+import to
 val gpio = import "../../env/gpio.atm"
 val ble = import "../../env/ble.atm"
 
@@ -47,7 +48,7 @@ spawn {
     var n = 0
     loop on 1s {
         set n = n + 1
-        ble.set(COUNT, tostring(n))
+        ble.set(COUNT, to.string(n))
     }
 }
 
@@ -69,7 +70,7 @@ loop {
     val _, d = watching :ble.disconnected [conn=c.conn] {
         loop {
             val w = await :ble.write [uuid=LED]
-            gpio.write(2, w.data == "1")
+            gpio.write(2, w.data ?? ("1"))
             print("LED", w.data)
         }
     }

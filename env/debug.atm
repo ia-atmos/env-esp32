@@ -1,6 +1,7 @@
 ;; Tasks that print the free memory and the steps of the clock per
 ;; second, to compare versions on the board.
 
+import to
 
 ```:prelude.c
 static drv_meminfo_t esp_mem;
@@ -70,7 +71,7 @@ task debug.Mem (e) {
         val heap_used = m.heap_total - m.heap_free
         val ram_used  = m.static_ram + heap_used
         val ram_total = m.static_ram + m.heap_total
-        print(string.format(
+        print(to.stringf(
             "[MEM] RAM %.1f/%.1f KB (%.1f%%, static %.1f) | Heap %.1f/%.1f KB, peak %.1f | Stack %.1f/%.1f KB, peak %.1f | Flash %.1f/%.1f KB (%.1f%%), chip %d KB",
             ram_used / 1024, ram_total / 1024, pct(ram_used, ram_total),
             m.static_ram / 1024,

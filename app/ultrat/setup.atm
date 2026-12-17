@@ -1,6 +1,7 @@
 ;; The commands of the IR remote (start, prepare, stop): learned while the
 ;; BOOT button is pressed at reset, and kept in the preferences.
 
+import to
 val ir = import "../../env/ir.atm"
 val preferences = import "../../env/preferences.atm"
 val gpio  = import "../../env/gpio.atm"
@@ -20,14 +21,14 @@ set setup.AwaitButton = task () {
             while (cmd == setup.start) || (cmd == setup.stop) || (cmd == setup.prepare)
         }
     }
-    if cmd == 0 => print("timeout: learning stopped, try again") => print("got " ++ cmd)
+    if cmd == 0 => print("timeout: learning stopped, try again") => print("got " ++ to.string(cmd))
     cmd
 }
 
 func setup.print () {
-    print("start: "   ++ setup.start)
-    print("prepare: " ++ setup.prepare)
-    print("stop: "    ++ setup.stop)
+    print("start: "   ++ to.string(setup.start))
+    print("prepare: " ++ to.string(setup.prepare))
+    print("stop: "    ++ to.string(setup.stop))
 }
 
 func setup.save () {

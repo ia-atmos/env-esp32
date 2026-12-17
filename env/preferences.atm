@@ -139,7 +139,7 @@ func preferences.put_string (key, value, commit) {
 
 func preferences.get_string (key, default) {
     `st = esp_prefs_get_str($key, &esp_prefs_found);`
-    if `:boolean esp_prefs_found` => `:string esp_prefs_s` => default
+    if `:boolean esp_prefs_found` => `:bytes esp_prefs_s` => default
 }
 
 func preferences.is_key (key) {

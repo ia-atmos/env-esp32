@@ -56,7 +56,8 @@ idf.py -B build-b -p /dev/ttyUSB1 flash monitor
 
 ## Modules
 
-`clock`, `gpio` (digital I/O, pin changes, ADC, PWM with fades), `ir`
+`clock`, `gpio` (digital I/O, pin changes, ADC, PWM with fades), `pcnt`
+(pulse counter and quadrature encoder), `uart` (hardware serial ports), `ir`
 (NEC, Samsung, Sony and LG receiver), `espnow`, `wifi` (station,
 SoftAP, scan), `ble`, `preferences` (NVS), `sleep` (deep, light, RTC
 memory) and `debug`.

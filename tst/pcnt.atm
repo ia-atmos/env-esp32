@@ -1,6 +1,6 @@
 ;; pcnt: hardware pulse counter, quadrature modes, invert, watchpoints, errors
 
-include "../env/pcnt.atm"
+val pcnt = import "../env/pcnt.atm"
 
 ;; Quadrature units (matching sem_perna pins) and a single-pin unit on GPIO 34
 pcnt.setup(0, 21, [pin_b=22, mode="x2", pull="up", invert=true])
