@@ -104,6 +104,10 @@ static AStatus esp_gpio_adc_parse_mux (ATab* t, const char* prefix,
                                        drv_adc_entry_t* out) {
     AVal mv = esp_gpio_get(t, "mux");
     if (mv.type == A_NIL) {
+        if (esp_gpio_get(t, "channels").type != A_NIL) {
+            return a_error("gpio.watch_adc : %s.channels requires %s.mux",
+                           prefix, prefix);
+        }
         out->mux_n = 0;
         out->ch_n  = 0;
         return A_OK;

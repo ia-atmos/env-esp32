@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "sdkconfig.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_adc/adc_oneshot.h"
@@ -67,6 +68,7 @@ static int                s_steps_n = 0;
 static int64_t            s_period_us = 10000;
 static TaskHandle_t       s_adc_task = NULL;
 static esp_timer_handle_t s_adc_timer = NULL;
+static SemaphoreHandle_t  s_adc_wake = NULL;
 static SemaphoreHandle_t  s_adc_done = NULL;
 static volatile bool      s_adc_stop = false;
 
@@ -416,15 +418,18 @@ static inline void adc_select_mux (const adc_step_t* s) {
 
 static void IRAM_ATTR adc_timer_cb (void* arg) {
     (void) arg;
-    TaskHandle_t t = s_adc_task;
-    if (t == NULL) {
+    if (s_adc_wake == NULL) {
         return;
     }
+#ifdef CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
     BaseType_t woken = pdFALSE;
-    vTaskNotifyGiveFromISR(t, &woken);
+    xSemaphoreGiveFromISR(s_adc_wake, &woken);
     if (woken == pdTRUE) {
-        portYIELD_FROM_ISR();
+        esp_timer_isr_dispatch_need_yield();
     }
+#else
+    xSemaphoreGive(s_adc_wake);
+#endif
 }
 
 static bool adc_wait_us (int64_t wait_us) {
@@ -435,7 +440,7 @@ static bool adc_wait_us (int64_t wait_us) {
         return true;
     }
     (void) esp_timer_stop(s_adc_timer);
-    (void) ulTaskNotifyTake(pdTRUE, 0);
+    (void) xSemaphoreTake(s_adc_wake, 0);
     if (s_adc_stop) {
         return false;
     }
@@ -447,7 +452,7 @@ static bool adc_wait_us (int64_t wait_us) {
         return false;
     }
     while (!s_adc_stop) {
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(20)) > 0) {
+        if (xSemaphoreTake(s_adc_wake, pdMS_TO_TICKS(20)) == pdTRUE) {
             break;
         }
     }
@@ -458,15 +463,12 @@ static void adc_scan_task (void* arg) {
     (void) arg;
     int n = s_steps_n;
     int64_t period_us = s_period_us;
-    int64_t step_us = period_us;
-    if (n > 1) {
-        step_us = period_us / n;
-        if (step_us > 100) {
-            step_us = 100;
-        }
-        if (step_us < 20) {
-            step_us = 20;
-        }
+    int64_t step_us = (n > 1) ? (period_us / n) : period_us;
+    if (step_us > 100) {
+        step_us = 100;
+    }
+    if (step_us < 20) {
+        step_us = 20;
     }
 
     // Pre-select step 0 if muxed and let it settle without busy-waiting
@@ -551,7 +553,9 @@ static void adc_stop_worker (void) {
         if (s_adc_timer != NULL) {
             (void) esp_timer_stop(s_adc_timer);
         }
-        xTaskNotifyGive(s_adc_task);
+        if (s_adc_wake != NULL) {
+            xSemaphoreGive(s_adc_wake);
+        }
         xSemaphoreTake(s_adc_done, portMAX_DELAY);
         s_adc_task = NULL;
     }
@@ -564,6 +568,12 @@ static const char* adc_start_worker (void) {
     if (s_steps_n <= 0) {
         return NULL;
     }
+    if (s_adc_wake == NULL) {
+        s_adc_wake = xSemaphoreCreateBinary();
+        if (s_adc_wake == NULL) {
+            return drv_errf("gpio.watch_adc : out of memory");
+        }
+    }
     if (s_adc_done == NULL) {
         s_adc_done = xSemaphoreCreateBinary();
         if (s_adc_done == NULL) {
@@ -574,7 +584,11 @@ static const char* adc_start_worker (void) {
         esp_timer_create_args_t args = {
             .callback        = adc_timer_cb,
             .arg             = NULL,
+#ifdef CONFIG_ESP_TIMER_SUPPORTS_ISR_DISPATCH_METHOD
             .dispatch_method = ESP_TIMER_ISR,
+#else
+            .dispatch_method = ESP_TIMER_TASK,
+#endif
             .name            = "adc_scan",
         };
         esp_err_t err = esp_timer_create(&args, &s_adc_timer);
@@ -587,6 +601,7 @@ static const char* adc_start_worker (void) {
         s_adc_source_added = true;
     }
     s_adc_stop = false;
+    (void) xSemaphoreTake(s_adc_wake, 0);
     (void) xSemaphoreTake(s_adc_done, 0);
 #if CONFIG_FREERTOS_UNICORE
     BaseType_t core = 0;
@@ -741,10 +756,18 @@ const char* drv_gpio_watch_adc (const drv_adc_entry_t* entries, int count,
         }
     }
 
-    // Check total sample count before touching hardware or stopping the worker
+    // Check total sample count and cross-entry mux/ADC pin conflicts
     int total = 0;
     for (int i = 0; i < cand_n; i++) {
         total += (cand[i].mux_n > 0) ? cand[i].ch_n : 1;
+        for (int b = 0; b < cand[i].mux_n; b++) {
+            int mp = cand[i].mux_pins[b];
+            for (int j = 0; j < cand_n; j++) {
+                if (mp == cand[j].pin) {
+                    return drv_errf("gpio.watch_adc : mux pin %d conflicts with ADC pin", mp);
+                }
+            }
+        }
     }
     if (total > DRV_ADC_MAX_SAMPLES) {
         return drv_errf("gpio.watch_adc : at most %d ADC samples per scan",

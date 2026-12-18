@@ -15,4 +15,6 @@ catch	false	gpio.watch_adc : GPIO pin 18 is not supported by ADC
 catch	false	gpio.watch_adc : period must be at least 100 us
 catch	false	gpio.watch_adc : mux pin 34 cannot be used as output
 catch	false	gpio.watch_adc : mux channel 4 out of range (0..3)
+catch	false	gpio.watch_adc : mux pin 4 conflicts with ADC pin
+catch	false	gpio.watch_adc : options.channels requires options.mux
 [drv 40ms] gpio.unwatch_adc all

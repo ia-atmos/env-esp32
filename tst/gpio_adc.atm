@@ -36,5 +36,9 @@ val ok3, err3 = catch true { gpio.watch_adc([pin=36, mux=[34, 16, 4]]) }
 print(:catch, ok3, err3)
 val ok4, err4 = catch true { gpio.watch_adc([pin=36, mux=[17, 16], channels=[4]]) }
 print(:catch, ok4, err4)
+val ok5, err5 = catch true { gpio.watch_adc(4) }
+print(:catch, ok5, err5)
+val ok6, err6 = catch true { gpio.watch_adc(34, [channels=[0, 1]]) }
+print(:catch, ok6, err6)
 
 ;; 6) Program exit stops remaining watches via esp_quit_add

@@ -1377,6 +1377,14 @@ const char* drv_gpio_watch_adc (const drv_adc_entry_t* entries, int count,
     int total = 0;
     for (int i = 0; i < cand_n; i++) {
         total += (cand[i].mux_n > 0) ? cand[i].ch_n : 1;
+        for (int b = 0; b < cand[i].mux_n; b++) {
+            int mp = cand[i].mux_pins[b];
+            for (int j = 0; j < cand_n; j++) {
+                if (mp == cand[j].pin) {
+                    return drv_errf("gpio.watch_adc : mux pin %d conflicts with ADC pin", mp);
+                }
+            }
+        }
     }
     if (total > DRV_ADC_MAX_SAMPLES) {
         return drv_errf("gpio.watch_adc : at most %d ADC samples per scan",
