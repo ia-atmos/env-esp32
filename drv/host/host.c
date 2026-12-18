@@ -214,69 +214,6 @@ static bool valid_adc_pin (int pin) {
     return false;
 }
 
-static void adc_cancel_pending (void) {
-    int out = 0;
-    for (int i = 0; i < NPEND; i++) {
-        if (PEND[i].kind != P_ADC_SCAN) {
-            PEND[out++] = PEND[i];
-        }
-    }
-    NPEND = out;
-}
-
-static void adc_schedule_next (void) {
-    if (ADC_WATCH_N <= 0) {
-        return;
-    }
-    pending_t p = {
-        .at   = NOW + ADC_PERIOD_US,
-        .kind = P_ADC_SCAN,
-        .a    = ADC_GEN,
-    };
-    pending_add(p);
-}
-
-static void adc_scan_fire (int gen) {
-    if (gen != ADC_GEN || ADC_WATCH_N <= 0) {
-        return;
-    }
-    drv_adc_evt_t evt = { .time_us = NOW, .count = 0 };
-    for (int i = 0; i < ADC_WATCH_N; i++) {
-        const drv_adc_entry_t* e = &ADC_WATCH[i];
-        if (e->mux_n == 0) {
-            int v = ADC_PIN_SET[e->pin] ? ADC_PIN_VAL[e->pin]
-                                        : (PINS[e->pin].level ? 4095 : 0);
-            evt.pins[evt.count]   = (int8_t) e->pin;
-            evt.mux_ch[evt.count] = -1;
-            evt.values[evt.count] = (uint16_t) v;
-            evt.count++;
-        } else {
-            for (int j = 0; j < e->ch_n; j++) {
-                int ch = e->channels[j];
-                // Mirror mux select pin output levels in simulator state
-                for (int b = 0; b < e->mux_n; b++) {
-                    PINS[e->mux_pins[b]].level = (ch >> b) & 1;
-                }
-                int v;
-                if (ADC_MUX_SET[e->pin][ch]) {
-                    v = ADC_MUX_VAL[e->pin][ch];
-                } else if (ADC_PIN_SET[e->pin]) {
-                    v = ADC_PIN_VAL[e->pin];
-                } else {
-                    v = PINS[e->pin].level ? 4095 : 0;
-                }
-                evt.pins[evt.count]   = (int8_t) e->pin;
-                evt.mux_ch[evt.count] = (int8_t) ch;
-                evt.values[evt.count] = (uint16_t) v;
-                evt.count++;
-            }
-        }
-    }
-    ADC_LATEST = evt;
-    ADC_READY  = true;
-    adc_schedule_next();
-}
-
 static void pins_init (void) {
     if (PINS_INIT) {
         return;
@@ -373,6 +310,69 @@ static void pin_change (int pin, int level) {
         e.u.gpio.value = level;
         queue_put(&Q_GPIO, e);
     }
+}
+
+static void adc_cancel_pending (void) {
+    int out = 0;
+    for (int i = 0; i < NPEND; i++) {
+        if (PEND[i].kind != P_ADC_SCAN) {
+            PEND[out++] = PEND[i];
+        }
+    }
+    NPEND = out;
+}
+
+static void adc_schedule_next (void) {
+    if (ADC_WATCH_N <= 0) {
+        return;
+    }
+    pending_t p = {
+        .at   = NOW + ADC_PERIOD_US,
+        .kind = P_ADC_SCAN,
+        .a    = ADC_GEN,
+    };
+    pending_add(p);
+}
+
+static void adc_scan_fire (int gen) {
+    if (gen != ADC_GEN || ADC_WATCH_N <= 0) {
+        return;
+    }
+    drv_adc_evt_t evt = { .time_us = NOW, .count = 0 };
+    for (int i = 0; i < ADC_WATCH_N; i++) {
+        const drv_adc_entry_t* e = &ADC_WATCH[i];
+        if (e->mux_n == 0) {
+            int v = ADC_PIN_SET[e->pin] ? ADC_PIN_VAL[e->pin]
+                                        : (PINS[e->pin].level ? 4095 : 0);
+            evt.pins[evt.count]   = (int8_t) e->pin;
+            evt.mux_ch[evt.count] = -1;
+            evt.values[evt.count] = (uint16_t) v;
+            evt.count++;
+        } else {
+            for (int j = 0; j < e->ch_n; j++) {
+                int ch = e->channels[j];
+                // Mirror mux select pin output levels in simulator state
+                for (int b = 0; b < e->mux_n; b++) {
+                    PINS[e->mux_pins[b]].level = (ch >> b) & 1;
+                }
+                int v;
+                if (ADC_MUX_SET[e->pin][ch]) {
+                    v = ADC_MUX_VAL[e->pin][ch];
+                } else if (ADC_PIN_SET[e->pin]) {
+                    v = ADC_PIN_VAL[e->pin];
+                } else {
+                    v = PINS[e->pin].level ? 4095 : 0;
+                }
+                evt.pins[evt.count]   = (int8_t) e->pin;
+                evt.mux_ch[evt.count] = (int8_t) ch;
+                evt.values[evt.count] = (uint16_t) v;
+                evt.count++;
+            }
+        }
+    }
+    ADC_LATEST = evt;
+    ADC_READY  = true;
+    adc_schedule_next();
 }
 
 static bool IR_ON = false;
